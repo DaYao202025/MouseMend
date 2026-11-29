@@ -441,8 +441,13 @@ static size_t build_readme(char *buffer, size_t buffer_count)
 		L"\r\n"
 		L"  crash.dmp 里含有程序运行时的内存片段：所有线程的栈、已加载 DLL 的完整路径，\r\n"
 		L"  可能夹带文件路径、窗口标题等文字。\r\n"
-		L"  report.txt 里含有鼠标点击的屏幕坐标和点击节奏，但不含 Windows 用户名、完整\r\n"
-		L"  文件路径、窗口标题、进程名和键盘输入。\r\n"
+		L"  report.txt 里含有鼠标点击的屏幕坐标、点击节奏，以及每次点击时前台程序的\r\n"
+		L"  exe 文件名（chrome.exe 这样，不含路径，也不含窗口标题），但不含 Windows\r\n"
+		L"  用户名、完整文件路径、窗口标题和键盘输入。\r\n"
+		L"\r\n"
+		L"  为什么带程序名：报告要回答\"这次拦截发生在哪个软件里\"。只有坐标和时间，\r\n"
+		L"  作者无法判断是浏览器还是游戏里的误触。文件名比一份\"你装了什么软件\"的清单\r\n"
+		L"  要窄得多，但仍然是一条线索——介意的话可以只发 report.txt，或者私下发给作者。\r\n"
 		L"\r\n"
 		L"  不想公开这些的话，可以只发 report.txt，或者私下发给作者。\r\n"
 		L"\r\n"
@@ -764,4 +769,52 @@ bool support_bundle_find_newest(const wchar_t *prefix, wchar_t *path, size_t pat
 	}
 
 	return path[0] != L'\0';
+}
+
+bool support_bundle_find_newest_dump(wchar_t *path, size_t path_count)
+{
+	if (!path || path_count == 0)
+		return false;
+
+	path[0] = L'\0';
+
+	wchar_t directory[MAX_PATH];
+	if (!block_log_describe_directory(directory, ARRAYSIZE(directory)))
+		return false;
+
+	wchar_t pattern[SUPPORT_PATH_CHARS];
+	if (FAILED(StringCchPrintfW(pattern, ARRAYSIZE(pattern), L"%s\\crash_*.dmp", directory)))
+		return false;
+
+	WIN32_FIND_DATAW data;
+	HANDLE find = FindFirstFileW(pattern, &data);
+
+	if (find == INVALID_HANDLE_VALUE)
+		return false;
+
+	FILETIME newest;
+	SecureZeroMemory(&newest, sizeof(newest));
+	bool found = false;
+
+	do
+	{
+		if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			continue;
+
+		if (CompareFileTime(&data.ftLastWriteTime, &newest) <= 0)
+			continue;
+
+		if (FAILED(StringCchPrintfW(path, path_count, L"%s\\%s", directory, data.cFileName)))
+			continue;
+
+		newest = data.ftLastWriteTime;
+		found = true;
+	} while (FindNextFileW(find, &data));
+
+	FindClose(find);
+
+	if (!found)
+		path[0] = L'\0';
+
+	return found;
 }

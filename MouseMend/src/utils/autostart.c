@@ -6,6 +6,9 @@
 #define AUTOSTART_RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define AUTOSTART_VALUE_NAME L"MouseMend"
 
+// Passed as an argument by the Run entry, never by a user
+#define AUTOSTART_FLAG L"--autostart"
+
 // Check whether MouseMend is registered to start with Windows
 bool autostart_is_enabled(void)
 {
@@ -81,9 +84,17 @@ LONG autostart_set_enabled(bool enable)
 			return ERROR_BUFFER_OVERFLOW;
 		}
 
-		// Quote the path so that it survives being stored in a REG_SZ value
-		wchar_t quoted[MAX_PATH + 2];
-		result = StringCchPrintfW(quoted, ARRAYSIZE(quoted), L"\"%s\"", exe_path);
+		// Quote the path so that it survives being stored in a REG_SZ value, and
+		// append a flag: at startup the program has to be able to tell "Windows
+		// started me" from "the user just double-clicked me". Only the first case
+		// may honour "do not open the window at start-up" - a manual launch that
+		// shows nothing would be a bug, not a preference.
+		//
+		// The flag lives outside the quotes, where autostart_is_enabled() stops
+		// reading, so that function keeps comparing paths and nothing else.
+		wchar_t quoted[MAX_PATH + 32];
+		result = StringCchPrintfW(quoted, ARRAYSIZE(quoted), L"\"%s\" %s", exe_path,
+								  AUTOSTART_FLAG);
 		if (FAILED(result))
 		{
 			RegCloseKey(hKey);

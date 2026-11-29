@@ -34,8 +34,8 @@ static volatile LONG g_handling = 0;
 // Producing the dump costs one file handle and no memory, so a process that is
 // already damaged can still manage it. A zero byte file is deleted again: it
 // would look like a usable dump and waste a round trip.
-static bool write_dump_to(const wchar_t *directory, const EXCEPTION_POINTERS *info,
-						  wchar_t *path, size_t path_count)
+static bool write_dump_to_unguarded(const wchar_t *directory, const EXCEPTION_POINTERS *info,
+									wchar_t *path, size_t path_count)
 {
 	if (!directory || !directory[0] || !path || path_count == 0)
 		return false;
@@ -113,6 +113,39 @@ static bool write_dump_to(const wchar_t *directory, const EXCEPTION_POINTERS *in
 	}
 
 	return true;
+}
+
+// Write the dump, and survive dbghelp failing at it.
+//
+// Field evidence (issue #4, Windows 7 SP1 x64): the hang watchdog decided a
+// sleeping machine was wedged, called the dump writer, and dbghelp faulted
+// inside itself with 0xC0000005. Nothing caught it, so the fault became the
+// process's death - a diagnostic feature turned into the crash it was supposed
+// to document. The text report never got written because it came after the dump.
+//
+// A dump is a bonus. The text is the part that says what happened, so a dump
+// that cannot be produced must cost nothing but the dump.
+static bool write_dump_to(const wchar_t *directory, const EXCEPTION_POINTERS *info,
+						  wchar_t *path, size_t path_count)
+{
+	__try
+	{
+		return write_dump_to_unguarded(directory, info, path, path_count);
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		// A half written file looks like a usable dump in a folder listing, and
+		// the user cannot tell it apart from a good one
+		if (path && path_count > 0)
+		{
+			if (path[0])
+				DeleteFileW(path);
+
+			path[0] = L'\0';
+		}
+
+		return false;
+	}
 }
 
 // Last resort: keep the dump where the previous versions put it, which is worse

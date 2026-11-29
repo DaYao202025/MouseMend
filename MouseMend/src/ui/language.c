@@ -19,6 +19,7 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_DISABLE_ALL] = L"Turn protection off",
 	[STR_SMART_DRAG] = L"Smart Drag Protection",
 	[STR_AUTOSTART] = L"Start with Windows",
+	[STR_OPEN_ON_START] = L"Open the window at start-up",
 	[STR_RESET_STATS] = L"Clear blocked count",
 	[STR_PRESETS] = L"Presets",
 	[STR_PRESET_DEFAULT_FMT] = L"Default (%s)",
@@ -163,7 +164,7 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_EXPORT_SUPPORT_FAILED] = L"Could not write the file: no folder was writable. Move MouseMend somewhere else (for example D:\\ or your desktop) and try again.",
 	[STR_CRASH_REPORT_FOUND_FMT] = L"The program closed unexpectedly last time.\nA report was saved to:\n%s\n\nPlease send it to the author.",
 	[STR_HANG_REPORT_FOUND_FMT] = L"The program stopped responding last time and had to be signed out.\nA report was saved to:\n%s\n\nPlease send it to the author.",
-	[STR_INJECTION_FAILED] = L"One release could not be delivered to the focused window: it most likely runs as administrator. The mouse itself is fine.",
+	[STR_INJECTION_FAILED] = L"A release could not be delivered to the focused window: it most likely runs as administrator. The mouse is fine - if a drag still clings to the pointer, click once and it lets go.",
 
 	[STR_VERDICT_HELP_NAME] = L"Verdicts",
 	[STR_VERDICT_HELP_TITLE] = L"The verdict column is the engine's conclusion about each mouse event.",
@@ -213,105 +214,56 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	// 发版时这里必须同步。version.h 改了而这段没改，exe 的「版本说明」里就会少
 	// 一个版本，而单测只校验 version.h 内部自洽，不会发现这个问题。
 	// （2026-11-27 发 2.4.2 时确实漏过，靠读 publish-runbook 才发现。）
-	[STR_VERSION_NOTES_TEXT] =
+	//
+	// 行数上限（用户定的规矩）：**大版本 x.y.0 最多 5 行，小版本 x.y.z 最多 3 行**。
+	// 理由不是排版好看：这个列表在主窗体里是一个只读文本框，用户是站着扫一眼，不是
+	// 坐下来读。写满十行的版本等于没写。
+	// 这条规矩由 test_version_notes_budget 守着，超了会红——所以别再手数。
+	//
+	// 写什么：用户能感觉到的结果，一个版本一条；内部重构、注释、测试数量不算。
 		L"Only published versions are listed, newest first.\n"
 		L"\n"
-		L"2.5.0  The check-up window was rebuilt around everyday use. The status row\n"
-		L"       is opened by a click instead of a hover: a block used to move away\n"
-		L"       from the pointer as it approached, and no easing curve made that\n"
-		L"       feel right. Hovering now only brightens the character, and the row\n"
-		L"       folds back when you click elsewhere or put the window away. The log\n"
-		L"       can be filtered by any of the five buttons, and Middle now includes\n"
-		L"       the wheel. The self-check pane became a live log of what happens\n"
-		L"       outside this window, with the program each click was in and how long\n"
-		L"       it was held. Filtering can be paused for 5, 10 or 30 minutes, or any\n"
-		L"       span up to 12 hours. The blocked-clicks file names the program too.\n"
-		L"       Fixed: the verdict block claimed protection was on while filtering\n"
-		L"       was paused.\n"
+		L"2.5.2  Fixed: two presses in a row could slip past the filter.\n"
+		L"       Fixed: a crash dump kept next to the log was never announced.\n"
+		L"       Self-learning no longer forgets when the switch or an adoption happens.\n"
 		L"\n"
-		L"2.4.2  A status bar at the bottom answers a question nothing else did:\n"
-		L"       whether the program in front is being intercepted or let through.\n"
-		L"       Its second column carries short notices that fade on their own - a\n"
-		L"       hook Windows dropped and we restored, a settings save that failed.\n"
-		L"       Self-learning advice is announced when it appears instead of waiting\n"
-		L"       to be found in the tray menu. Fixed: two rules with the same file\n"
-		L"       name could not be told apart in the list; when Windows would not say\n"
-		L"       what the foreground program was, the previous program's verdict was\n"
-		L"       applied to it silently.\n"
+		L"2.5.1  Self-learning survives a restart.\n"
+		L"       A fast double click is no longer taken for chatter.\n"
+		L"       Fixed: Windows 7 exited on wake from sleep. The blocked log names the program.\n"
 		L"\n"
-		L"2.4.1  The status row is five square status lights now, one per module, each\n"
-		L"       with its own hue. Hovering a block opens it to the right in a tenth of\n"
-		L"       a second; the first block stays open at rest. Fixed: self-learning\n"
-		L"       could advise a threshold that then swallowed a working double click;\n"
-		L"       adopting could bypass the 50% limit; rules migrated from an older\n"
-		L"       version were lost on the next launch; switching to an empty whitelist\n"
-		L"       silently turned filtering off.\n"
+		L"2.5.0  Check-up window rebuilt: status lights open on click, the log filters by\n"
+		L"       button, the self check pane is a live log with program names, filtering can\n"
+		L"       be paused, and the window can stay on top.\n"
+		L"       Fixed: the verdict said protected while filtering was paused.\n"
 		L"\n"
-		L"2.4.0  Three new features and a round of fixes. Self-learning watches your\n"
-		L"       own double clicks and suggests a threshold per button; nothing is\n"
-		L"       changed until you adopt it, and every suggestion states how many\n"
-		L"       samples it came from. Whitelist and blacklist mode let you filter\n"
-		L"       only some programs, or skip the ones that chatter. The menu applies\n"
-		L"       the program you were just in with one click, and switches to the\n"
-		L"       matching mode so the rule actually takes effect. Windows processes\n"
-		L"       that can never be in front are refused; shell hosts warn first.\n"
-		L"       Fixes: the file dialog opened behind the check-up window; a list\n"
-		L"       edit did not apply until you switched windows; \"adopt all\" could\n"
-		L"       be clickable with no suggestion behind it; a pause could not be\n"
-		L"       undone from the same menu entry.\n"
+		L"2.4.2  A status bar: is the program in front filtered, plus short notices.\n"
+		L"       Fixed: duplicate rule names, and a stale verdict for unknown programs.\n"
 		L"\n"
-		L"2.3.0  Fixed the button sticking to the pointer. A release held back by\n"
-		L"       Smart Drag could be handed back together with a replay of the\n"
-		L"       press that followed it - and on a chattering switch that press IS\n"
-		L"       the chatter, so the button was pressed again on your behalf and\n"
-		L"       stayed down until the next click. The replay is gone, a held\n"
-		L"       release can no longer be lost, and the hold is off by default:\n"
-		L"       Advanced > Release Delay > Off. A mouse that never chatters now\n"
-		L"       never has a release delayed at all.\n"
+		L"2.4.1  Five square status lights, one per module, opened on hover.\n"
+		L"       Fixed: a suggestion could eat a double click; rules were lost on restart.\n"
 		L"\n"
-		L"2.2.2  Fixed the button feeling stuck. Smart Drag used to hold a release\n"
-		L"       back when the press was long *or* had moved, and while it was held\n"
-		L"       the system still thought the button was down - so moving the mouse\n"
-		L"       dragged the window or extended a selection. Only a press that was\n"
-		L"       long *and* moved now counts as a drag; an ordinary click is\n"
-		L"       released at once. The hold is 20 ms instead of 50.\n"
+		L"2.4.0  Self-learning with per button suggestions; whitelist and blacklist mode;\n"
+		L"       one click to exclude the program you were just in.\n"
+		L"       Fixed: the file dialog opened behind the window; adopting with no advice.\n"
 		L"\n"
-		L"2.2.1  The click ring is smoother: it runs at 60 frames a second, grows\n"
-		L"       from thick to thin, and fades into the background rather than to\n"
-		L"       white. A single letter sits in the middle - L, M or R - so the\n"
-		L"       colour is no longer the only clue.\n"
-		L"       The log panes can be selected and copied again: a new click every\n"
-		L"       hundred milliseconds used to throw the selection away.\n"
-		L"       The diagnostics bundle no longer carries your Windows user name\n"
-		L"       or full file paths, and two exports in the same second no longer\n"
-		L"       replace each other.\n"
-		L"       The hint in the test area now uses the same font as the window.\n"
+		L"2.3.0  Fixed the button sticking to the pointer: no replayed press, no lost\n"
+		L"       release, and Release Delay off by default.\n"
 		L"\n"
-		L"2.2.0  Added two help panels: what every value in the verdict column\n"
-		L"       means, and this version list. Both scroll, copy and follow the\n"
-		L"       interface language.\n"
+		L"2.2.2  Fixed the button feeling stuck: a release is held back only for a real\n"
+		L"       drag, for 20 ms instead of 50.\n"
 		L"\n"
-		L"2.1.4  A release the system refuses is no longer silent: it is counted,\n"
-		L"       written into the report, and mentioned once per run.\n"
+		L"2.2.1  Smoother click ring: 60 fps, thinning, fading to the background colour.\n"
 		L"\n"
-		L"2.1.3  Fixed a freeze: input is no longer injected from inside the mouse\n"
-		L"       hook callback. It used to stall all mouse input for a few\n"
-		L"       seconds, then leave this program alone dead to the world and\n"
-		L"       impossible to end without signing out.\n"
-		L"       Added the hang report: ten seconds of silence and the program\n"
-		L"       writes down where it stopped.\n"
+		L"2.2.0  Two help panels: what each verdict means, and this list.\n"
 		L"\n"
-		L"2.1.2  Fixed a crash: the evidence line read a duration as a string\n"
-		L"       pointer, so any blocked click could close the program.\n"
-		L"       The minidump now loads dbghelp from System32 by full path -\n"
-		L"       another program had been putting its own copy in the way.\n"
-		L"       The window no longer opens off the screen.\n"
-		L"       Added the crash report bundle.\n"
+		L"2.1.4  A release Windows refuses is counted, reported, and announced once.\n"
 		L"\n"
-		L"2.1.0 and 2.1.1 were internal steps and were never published.\n"
+		L"2.1.3  Fixed a freeze: input is no longer injected from inside the mouse hook.\n"
 		L"\n"
-		L"2.0.0  First public build: double clicks, wheel reversal, drags that\n"
-		L"       broke in the middle.",
+		L"2.1.2  Fixed a crash in the evidence line.\n"
+		L"\n"
+		L"2.0.0  First public build: double clicks, wheel bounce, broken drags.\n"
+		L"2.1.0 and 2.1.1 were internal builds and never published.",
 
 	[STR_HELP_CLOSE] = L"Close",
 	[STR_LEARNING] = L"Self-learning thresholds",
@@ -408,6 +360,7 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_DISABLE_ALL] = L"关闭全部防护",
 	[STR_SMART_DRAG] = L"智能拖拽保护",
 	[STR_AUTOSTART] = L"开机自动启动",
+	[STR_OPEN_ON_START] = L"开机时打开主窗体",
 	[STR_RESET_STATS] = L"清零拦截次数",
 	[STR_PRESETS] = L"预设方案",
 	[STR_PRESET_DEFAULT_FMT] = L"默认（%s）",
@@ -552,7 +505,7 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_EXPORT_SUPPORT_FAILED] = L"导出失败：没有可写的文件夹。请把程序挪到别处（比如 D 盘或桌面）再试一次。",
 	[STR_CRASH_REPORT_FOUND_FMT] = L"上次程序异常退出了。\n诊断包已保存到：\n%s\n\n请把它发给作者。",
 	[STR_HANG_REPORT_FOUND_FMT] = L"上次程序卡住了（窗口不再响应），只能注销才能结束。\n诊断包已保存到：\n%s\n\n请把它发给作者。",
-	[STR_INJECTION_FAILED] = L"有一次松手没能送进当前窗口，那个窗口大概是以管理员身份运行的。鼠标本身没有问题。",
+	[STR_INJECTION_FAILED] = L"有一次松手没能送进当前窗口，那个窗口大概是以管理员身份运行的。鼠标本身没有问题——如果还有什么东西被指针拖着，点一下鼠标就会松开。",
 
 	[STR_VERDICT_HELP_NAME] = L"判定说明",
 	[STR_VERDICT_HELP_TITLE] = L"判定列是引擎对每一次鼠标事件的结论。全部可能的取值如下。",
@@ -592,75 +545,46 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 
 	[STR_VERSION_NOTES] = L"版本说明",
 	[STR_VERSION_NOTES_TITLE] = L"每个版本修了什么。",
-	[STR_VERSION_NOTES_TEXT] =
 		L"只列公开发布过的版本，新的在上面。\n"
 		L"\n"
-		L"2.5.0  体检窗口按实际使用重做了一遍。状态行改成单击展开：以前鼠标一靠近，\n"
-		L"       要展开的那一块就被前面的块推着走，怎么调缓动都追不上；现在滑过只\n"
-		L"       把字符点亮。点别处或者收起窗口，就回到总览。日志可以只看五个按键\n"
-		L"       中的任意一个，选「中」连滚轮一起看。自检窗格换成实时日志：本窗口\n"
-		L"       之外发生的每一次点击、当时的程序、按住了多久，都在这里。过滤可以\n"
-		L"       暂停 5 / 10 / 30 分钟，或自定义（最长 12 小时）。拦截记录每行也带上\n"
-		L"       了程序名。修复：暂停期间第一个色块仍说「鼠标防护中」。\n"
+		L"2.5.2  修复：连续两次按下会漏拦，过滤器在最该生效时失效。\n"
+		L"       修复：崩溃转储放在日志目录里时，没人告诉你它在。\n"
+		L"       自学习不再因开关切换或采纳建议而被清空。\n"
 		L"\n"
-		L"2.4.2  窗口底部加了状态栏，回答一个别处没有答案的问题：当前这个程序正在\n"
-		L"       被拦截，还是被放行。第二格放临时提示，几秒后自己消失（钩子被系统\n"
-		L"       丢弃后自动恢复、配置写入失败）。自学习有了建议会在状态栏说一声，\n"
-		L"       不用再去托盘菜单里翻。修复：名单里同名不同路径的两条规则分不出来；\n"
-		L"       Windows 说不出前台程序是什么时，会静默套用上一个程序的判定。\n"
+		L"2.5.1  自学习重启后还记得；快速双击不再被当成抖动。\n"
+		L"       修复：Win7 睡眠唤醒后退出。拦截记录与诊断包带上程序名。\n"
+		L"       托盘「开机自动启动」下新增「开机时打开主窗体」。\n"
 		L"\n"
-		L"2.4.1  状态行改成五盏方块状态灯，每个模块一种颜色。鼠标移上去，那一块在\n"
-		L"       十分之一秒内向右展开；第一个块在静止时常开。修复：自学习可能建议出\n"
-		L"       一个会把正常双击吞掉的阈值；「采用」能绕过自己的 50% 限幅；从旧版\n"
-		L"       迁移来的名单规则在下次启动时丢失；白名单为空时切过去会静默关闭过滤。\n"
+		L"2.5.0  体检窗口重做：状态灯单击展开、日志可按按键筛选、自检窗格换成\n"
+		L"       带程序名的实时日志、过滤可暂停、窗口可置顶。\n"
+		L"       修复：暂停过滤时判定块仍说「鼠标防护中」。\n"
 		L"\n"
-		L"2.4.0  三个新功能，外加一轮修复。自学习观察你自己的双击，按每个按键给\n"
-		L"       出阈值建议；不采纳就不改动任何设置，每条建议都会标出样本数。\n"
-		L"       白名单和黑名单可以「只在这些程序里拦截」或「这些程序不拦截」，\n"
-		L"       菜单里一键就能把刚才用的程序加进去，并自动切到对应的模式，规则\n"
-		L"       才会真的生效。永远不会出现在前台的 Windows 系统进程会被直接\n"
-		L"       拒绝；桌面与 UWP 宿主在添加前会先说明影响范围。\n"
-		L"       修复：体检窗口开着时文件框弹在它后面；改了名单要切窗口才生效；\n"
-		L"       没有建议时「采用」仍可点击；暂停之后无法从同一处撤销。\n"
+		L"2.4.2  底部状态栏：当前程序是否被过滤，以及短提示。\n"
+		L"       修复：同名规则分不清；认不出前台程序时沿用了上一个程序的判定。\n"
 		L"\n"
-		L"2.3.0  修复「按键粘住鼠标」。智能拖拽扣住的松手，可能和紧随其后的按下\n"
-		L"       一起补发；对抖动的开关来说，那个按下就是抖动本身，等于替你重新\n"
-		L"       按住，直到再点一次才松开。现在重放已删除、被扣住的松手不会再丢，\n"
-		L"       并且扣留默认关闭（高级 → 松手延迟 → 关闭）。不抖的鼠标，松手\n"
-		L"       不会再被延迟哪怕一毫秒。\n"
+		L"2.4.1  状态行改成五盏方块状态灯，每个模块一种颜色。\n"
+		L"       修复：建议可能吃掉正常双击；旧版规则在下次启动时丢失。\n"
 		L"\n"
-		L"2.2.2  修复左键粘连：智能拖拽原来只要「按得久」或「移动过」就扣住松手，\n"
-		L"       扣住期间系统仍认为按键是按下的，一动鼠标就拖窗口、拉选区。现在两个\n"
-		L"       条件都满足才算拖拽，普通点击立即放行；扣留时间 50 → 20 毫秒。\n"
+		L"2.4.0  自学习按按键给建议；黑白名单模式；一键排除当前程序。\n"
+		L"       修复：文件对话框弹在窗口后面；无建议时「全部采用」仍可点。\n"
 		L"\n"
-		L"2.2.1  点击光环更顺：60 帧、由粗变细、淡向背景色而不是白色；圆心多了\n"
-		L"       一个字（左 / 中 / 右），不用再靠颜色区分按键。\n"
-		L"       日志框恢复「选中并复制」：以前每来一次新点击，正在拖的选区就会被\n"
-		L"       清掉。\n"
-		L"       诊断包不再带 Windows 用户名和完整路径；同一秒内导出两次也不再\n"
-		L"       互相覆盖。\n"
-		L"       测试区的提示文字改为和窗口其他文字同一字体。\n"
+		L"2.3.0  修复按键粘住鼠标：去掉重放按下，扣住的松手不会再丢，\n"
+		L"       延迟松手默认关闭。\n"
 		L"\n"
-		L"2.2.0  新增两个说明窗口：判定列每个取值的含义，以及这份版本列表。\n"
-		L"       都能滚动、能复制，跟随界面语言。\n"
+		L"2.2.2  修复左键粘连：只有「按得久且移动过」才扣松手，且 20ms 而非 50ms。\n"
 		L"\n"
-		L"2.1.4  送不出去的松手不再静默：会计数、写进诊断报告，并在每次运行提示\n"
-		L"       一次。\n"
+		L"2.2.1  点击光环更顺：60 帧、由粗变细、淡向背景色。\n"
 		L"\n"
-		L"2.1.3  修复卡死：注入不再在鼠标钩子回调里发送。之前会先把全系统鼠标\n"
-		L"       卡住几秒，然后只有本程序点不动，进程还结束不掉，只能注销。\n"
-		L"       新增卡死报告：安静 10 秒就把停在哪写下来。\n"
+		L"2.2.0  新增两个说明窗口：判定列取值的含义，以及这份版本列表。\n"
 		L"\n"
-		L"2.1.2  修复闪退：拦截证据那行把毫秒数当成字符串指针去读，任何一次\n"
-		L"       被拦下的点击都可能让程序直接退出。\n"
-		L"       崩溃转储改为从 System32 按全路径加载 dbghelp —— 之前会被\n"
-		L"       别的软件放进来的副本顶替。\n"
-		L"       窗口不再跑到屏幕外。\n"
-		L"       新增崩溃报告包。\n"
+		L"2.1.4  送不出去的松手不再静默：计数、写进报告，并每次运行提示一次。\n"
 		L"\n"
-		L"2.1.0 与 2.1.1 是内部版本，没有发布。\n"
+		L"2.1.3  修复卡死：注入不再在鼠标钩子回调里发送。\n"
 		L"\n"
-		L"2.0.0  第一个公开版本：修双击、滚轮回跳、拖拽断触。",
+		L"2.1.2  修复闪退：拦截证据那行把毫秒数当成字符串指针去读。\n"
+		L"\n"
+		L"2.0.0  第一个公开版本：修双击、滚轮回跳、拖拽断触。\n"
+		L"2.1.0 与 2.1.1 是内部版本，没有发布。",
 
 	[STR_HELP_CLOSE] = L"关闭",
 	[STR_LEARNING] = L"自学习阈值（需手动采用）",

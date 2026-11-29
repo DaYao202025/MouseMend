@@ -31,7 +31,30 @@ typedef struct
 	bool notify_blocks;	 // Show a balloon when a false click is blocked
 	bool log_blocks;	 // Append blocked clicks to Log\YYYYMMDD.log
 	bool learning_enabled; // Opt-in: collect chatter samples and offer suggestions
+
+	// Whether the check-up window appears when the program is started *by
+	// Windows at logon*. Default true: a program that starts silently on first
+	// install looks like it did not start.
+	//
+	// Only ever consulted for an autostart launch (the Run entry passes
+	// --autostart, see autostart.c). Launching the exe by hand always shows the
+	// window, whatever this says: a user who double-clicks a program and gets
+	// nothing would reasonably call that a bug.
+	bool open_window_on_start;
 } Preferences;
+
+// Whether the check-up window should appear for this launch
+//
+// The rule is the whole point of the preference, so it lives in one place and is
+// unit tested instead of being an expression inside WinMain: a logon launch may be
+// told to stay in the tray, a manual launch never may.
+static __inline bool preferences_open_window(const Preferences *prefs, bool launched_by_autostart)
+{
+	if (!prefs)
+		return true;
+
+	return !(launched_by_autostart && !prefs->open_window_on_start);
+}
 
 // Load the persisted settings
 // Parameters:

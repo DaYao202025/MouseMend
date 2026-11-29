@@ -18,6 +18,7 @@ CommandGroup command_classify(UINT menu_id)
 	case IDM_TOGGLE_ENABLE:
 	case IDM_TOGGLE_HYBRID:
 	case IDM_TOGGLE_AUTOSTART:
+	case IDM_TOGGLE_OPEN_ON_START:
 	case IDM_TOGGLE_NOTIFY:
 	case IDM_TOGGLE_LOG:
 	case IDM_OPEN_LOG_FOLDER:

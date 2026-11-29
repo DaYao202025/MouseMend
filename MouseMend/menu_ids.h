@@ -7,7 +7,10 @@
 #define WM_NOTIFYICON (WM_USER + 1)
 
 // Registered message used to bring up the menu of an already running instance
-#define APP_SHOW_MENU_MSG_NAME L"MouseMend.ShowMenu"
+// Sent by a second instance to the running one: "you are already here, come to
+// the front". Was ShowMenu, which made the tray menu appear at the cursor - on top
+// of the executable the user had just double-clicked.
+#define APP_SHOW_WINDOW_MSG_NAME L"MouseMend.ShowWindow"
 
 // Command IDs (tray menu items)
 #define IDM_EXIT (WM_USER + 10)
@@ -15,6 +18,9 @@
 #define IDM_RESET_STATS (WM_USER + 12)
 #define IDM_TOGGLE_HYBRID (WM_USER + 13)
 #define IDM_TOGGLE_AUTOSTART (WM_USER + 14)
+// Child of the autostart item: whether the window appears at logon. Only shown
+// while autostart is on, and only consulted for a launch that came from it.
+#define IDM_TOGGLE_OPEN_ON_START (WM_USER + 21)
 #define IDM_TOGGLE_NOTIFY (WM_USER + 15)
 #define IDM_TOGGLE_LOG (WM_USER + 16)
 #define IDM_OPEN_SETTINGS (WM_USER + 17)

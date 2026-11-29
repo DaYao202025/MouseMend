@@ -7,8 +7,10 @@
 // Cheap "should this event be filtered at all" decision for the mouse hook.
 //
 // Split in two on purpose:
-//   ContextSnapshot - written by the 2 s polling thread, read by the hook.
-//                     The hook never takes a lock.
+//   ContextSnapshot - written by the polling thread (CONTEXT_POLL_MS, 300 ms in
+//                     context_service.c), read by the hook. The hook never takes
+//                     a lock. This said "2 s" for a long time after the interval
+//                     was shortened; the constant is the truth, not this line.
 //   ContextPolicy   - the mode and the two path lists. Modified by the UI
 //                     thread, read by the polling thread under ContextFilter.lock.
 //

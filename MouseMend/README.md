@@ -2,8 +2,8 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.5.0-blue.svg)
-![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-lightgrey.svg)
+![Version](https://img.shields.io/badge/version-2.5.2-blue.svg)
+![Platform](https://img.shields.io/badge/platform-Windows%207%20%7C%2010%20%7C%2011-lightgrey.svg)
 ![Language](https://img.shields.io/badge/language-C-informational.svg)
 ![Toolset](https://img.shields.io/badge/toolset-MSVC%20v145-purple.svg)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
@@ -195,9 +195,40 @@ Windows drop the hook.
 
 ### Requirements
 
-* Windows 10 or Windows 11, x64 or x86.
-* No runtime, no installer, no dependencies. The executable is self-contained.
+* **Windows 7 SP1 or newer**, x64 or x86.
+* No runtime, no installer, no dependencies. The executable is self-contained:
+  the C runtime is linked statically, so a clean Windows 7 without the Universal
+  C Runtime update still runs it.
 * Administrator rights are **not** required.
+
+<details>
+<summary>Why Windows 7 is claimed (and how that is checked)</summary>
+
+The claim is not a hope. Three properties are verified on every build, and two of
+them are structural rather than a promise:
+
+* The projects compile with `_WIN32_WINNT=0x0601`, so a Windows 8 or later API is
+  a **compile error**, not a crash on somebody's machine. Turning this on
+  immediately found one (`QUNS_APP`, a Windows 8 enumerator used by the
+  do-not-disturb check) which is now handled numerically.
+* The PE subsystem version is **6.00**, which Windows 7 refuses to load anything
+  newer than. A toolchain that defaults to 6.02 produces an exe that simply does
+  not start on 7, with no useful message.
+* `dumpbin /dependents` shows only `kernel32`, `user32`, `gdi32`, `comdlg32`,
+  `advapi32`, `shell32`, `comctl32` — no `api-ms-win-crt-*`, no `VCRUNTIME140`.
+  The 216 imported functions include none from Windows 8 or later.
+
+Two behaviours differ on 7 by necessity, and both are deliberate:
+
+* **Sleep and resume.** The hang watchdog used to treat "the machine was asleep"
+  as "the process is wedged" and wrote a dump; Windows 7's `dbghelp` faulted while
+  writing it and took the process down (issue #4). It now asks the window whether
+  it is alive and ignores time jumps, and a failed dump can no longer kill the
+  program.
+* **High DPI.** Windows 7 has no per-monitor DPI. At 150% the window is stretched
+  by the system and the text is soft; the workaround is in Known limits.
+
+</details>
 
 ### Known limits
 
@@ -392,7 +423,17 @@ MouseMend-x64.exe --diagnose    打印只读自检报告后退出
 
 ### 运行要求
 
-* Windows 10 或 Windows 11，x64 或 x86。
+* **Windows 7 SP1 或更新**，x64 或 x86。
+* 不需要运行库、不需要安装、没有任何 DLL 依赖：C 运行库是静态链接的，所以干净的
+  Windows 7（没装 UCRT 更新）也能直接跑。
+* 不需要管理员权限。
+
+> **为什么敢写 Windows 7**：工程按 `_WIN32_WINNT=0x0601` 编译——用了 Win8+ 的 API 是
+> **编译错误**，不会变成某个人机器上的崩溃（打开这个开关当场就抓到一处：`QUNS_APP`）。
+> PE 子系统版本是 **6.00**（Win7 不加载 6.02 及以上）；`dumpbin` 显示只依赖
+> `kernel32/user32/gdi32/comdlg32/advapi32/shell32/comctl32`，216 个导入函数里没有
+> 一个来自 Win8 之后。Win7 上仅有两处行为差异且都是刻意的：睡眠唤醒（issue #4，已修）与
+> 高分屏（Win7 无按显示器 DPI，150% 会发虚，见「已知限制」）。
 * 无运行时、无安装程序、无第三方依赖，单个可执行文件。
 * **不需要**管理员权限。
 
@@ -415,7 +456,9 @@ MouseMend-x64.exe --diagnose    打印只读自检报告后退出
 可选的拦截日志，以及诊断包（崩溃时自动、或你手动导出）。诊断包不会被程序上传到
 任何地方 —— 它生成后就留在磁盘上，怎么处理由你决定。任何数据都不会离开本机。
 
-诊断包里含有鼠标点击的屏幕坐标，`crash.dmp` 的栈内存里还可能夹带文件路径和窗口
+诊断包里含有鼠标点击的屏幕坐标、点击节奏，以及**每次点击时前台程序的 exe 文件名**
+（`chrome.exe` 这样，不含完整路径和窗口标题）—— 没有程序名，作者无法判断"这次拦截
+发生在哪个软件里"，报告的价值会减半。`crash.dmp` 的栈内存里还可能夹带文件路径和窗口
 标题。zip 内的 `README.txt` 也写了这一点，避免有人在不知情的情况下把它传出去。
 
 ---
@@ -627,7 +670,7 @@ Released under the MIT licence — see [LICENSE](LICENSE).<br>
 
 <div align="center">
 
-**MouseMend 2.5.0** — MIT licensed, built with plain C and the Win32 API.<br>
-**MouseMend 2.5.0** —— MIT 许可证，纯 C 与 Win32 API 实现。
+**MouseMend 2.5.2** — MIT licensed, built with plain C and the Win32 API.<br>
+**MouseMend 2.5.2** —— MIT 许可证，纯 C 与 Win32 API 实现。
 
 </div>

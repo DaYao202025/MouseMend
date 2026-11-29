@@ -86,6 +86,13 @@
     <IntDir>$(ProjectDir)..\bin\obj\x64\Release\</IntDir>
     <TargetName>MouseMendTrace-x64</TargetName>
   </PropertyGroup>
+  <!-- Same target as the program: the trace build must not call what the shipped
+       one cannot. -->
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>_WIN32_WINNT=0x0601;WINVER=0x0601;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
@@ -165,6 +172,7 @@
     <ClCompile Include="..\..\src\core\settings.c" />
     <ClCompile Include="..\..\src\core\signal_ring.c" />
     <ClCompile Include="..\..\src\core\learning.c" />
+    <ClCompile Include="..\..\src\core\profile_store.c" />
     <ClCompile Include="..\..\src\core\learning_service.c" />
     <ClCompile Include="..\..\src\core\context_filter.c" />
     <ClCompile Include="..\..\src\core\context_service.c" />

@@ -27,6 +27,8 @@
 #include "../src/ui/language.h"
 #include "../src/ui/log_format.h"
 #include "../src/ui/context_menu.h"
+#include "../src/core/profile_store.h"
+#include "../src/utils/hang_watchdog.h"
 #include "../src/utils/support_bundle.h"
 #include "../src/utils/zip_writer.h"
 #include "../src/ui/ripple_view.h"
@@ -777,24 +779,245 @@ static void test_debounce_decision(void)
 	// The gap the log shows is press to press (60 ms), not the engine's 20 ms
 	// since the release: a user asking "how far apart were my clicks" means the
 	// former, while the verdict is decided by the latter.
-	CHECK(debounce_process_event_ex(&manager, &events[2], &decision));
-	CHECK(decision.blocked);
-	CHECK(decision.reason == DEBOUNCE_REASON_BLOCK_THRESHOLD);
+	//
+	// This press comes 20 ms after the release, which is inside the 50 ms
+	// threshold - and it is still delivered, because the press before it lasted
+	// 40 ms. That is the dwell rule doing its job: a gap this short says nothing
+	// on its own, and blocking it is the "it ate my double click" complaint.
+	CHECK(!debounce_process_event_ex(&manager, &events[2], &decision));
+	CHECK(!decision.blocked);
+	CHECK(decision.reason == DEBOUNCE_REASON_PASS);
 	CHECK(decision.elapsed_ms == 20);
 	CHECK(decision.threshold_ms == 50);
 	CHECK(decision.has_press_gap);
 	CHECK(decision.press_gap_ms == 60);
 
-	// The release that belongs to it is swallowed too, but it is not a second
-	// false click - the window must be able to tell the two apart
-	CHECK(debounce_process_event_ex(&manager, &events[3], &decision));
-	CHECK(decision.reason == DEBOUNCE_REASON_BLOCK_RELEASE);
+	// Its release is delivered normally and reports the same rhythm, so both rows
+	// of one click carry the press-to-press number
+	CHECK(!debounce_process_event_ex(&manager, &events[3], &decision));
+	CHECK(!decision.blocked);
 	CHECK(decision.elapsed_ms == 20);
-
-	// A release reports the rhythm of the press it belongs to, so both rows of
-	// one click carry the same number
 	CHECK(decision.has_press_gap);
 	CHECK(decision.press_gap_ms == 60);
+
+	// A real bounce: the contact closes twice inside a few milliseconds. The
+	// first press is delivered (nothing preceded it), its release comes 3 ms
+	// later, and the press 3 ms after that must be swallowed - the dwell of the
+	// press before it is what says so.
+	{
+		DebounceManager bounce;
+		CHECK(debounce_init(&bounce));
+		debounce_set_monitored(&bounce, MOUSE_BUTTON_LEFT, true);
+		debounce_set_threshold(&bounce, MOUSE_BUTTON_LEFT, 50, 1, 200);
+		debounce_set_hybrid_heuristic(&bounce, false);
+
+		MouseEvent b[4] = {0};
+		for (int i = 0; i < 4; i++)
+		{
+			b[i].button = MOUSE_BUTTON_LEFT;
+			b[i].x = 100;
+			b[i].y = 100;
+		}
+
+		b[0].timestamp = 2000;
+		b[0].is_down = true;
+		b[1].timestamp = 2003;
+		b[1].is_down = false;
+		b[2].timestamp = 2006;
+		b[2].is_down = true;
+		b[3].timestamp = 2009;
+		b[3].is_down = false;
+
+		CHECK(!debounce_process_event_ex(&bounce, &b[0], &decision));
+		CHECK(!debounce_process_event_ex(&bounce, &b[1], &decision));
+		CHECK(bounce.buttons[MOUSE_BUTTON_LEFT].hasDwell);
+		CHECK(bounce.buttons[MOUSE_BUTTON_LEFT].lastDwellMs == 3);
+
+		CHECK(debounce_process_event_ex(&bounce, &b[2], &decision));
+		CHECK(decision.blocked);
+		CHECK(decision.reason == DEBOUNCE_REASON_BLOCK_THRESHOLD);
+
+		CHECK(debounce_process_event_ex(&bounce, &b[3], &decision));
+		CHECK(decision.reason == DEBOUNCE_REASON_BLOCK_RELEASE);
+
+		// A worn switch really emits down, down, up, up: the second down lands
+		// while the first is still waiting for its release. That press used to skip
+		// the threshold test entirely (the whole branch was gated on "no press is
+		// currently blocked"), so the filter did nothing during the burst it exists
+		// for. Every press is judged now.
+		{
+			DebounceManager chatter;
+			CHECK(debounce_init(&chatter));
+			debounce_set_monitored(&chatter, MOUSE_BUTTON_LEFT, true);
+			debounce_set_threshold(&chatter, MOUSE_BUTTON_LEFT, 50, 1, 200);
+			debounce_set_hybrid_heuristic(&chatter, false);
+
+			MouseEvent c[4] = {0};
+			for (int i = 0; i < 4; i++)
+			{
+				c[i].button = MOUSE_BUTTON_LEFT;
+				c[i].x = 100;
+				c[i].y = 100;
+			}
+
+			c[0].timestamp = 4000; // delivered
+			c[0].is_down = true;
+			c[1].timestamp = 4003; // 3 ms dwell: chatter
+			c[1].is_down = false;
+			c[2].timestamp = 4006; // blocked, and now waiting for its release
+			c[2].is_down = true;
+			c[3].timestamp = 4009; // second contact, no release in between
+			c[3].is_down = true;
+
+			CHECK(!debounce_process_event_ex(&chatter, &c[0], &decision));
+			CHECK(!debounce_process_event_ex(&chatter, &c[1], &decision));
+
+			CHECK(debounce_process_event_ex(&chatter, &c[2], &decision));
+			CHECK(decision.reason == DEBOUNCE_REASON_BLOCK_THRESHOLD);
+
+			CHECK(debounce_process_event_ex(&chatter, &c[3], &decision));
+			CHECK(decision.blocked);
+			CHECK(decision.reason == DEBOUNCE_REASON_BLOCK_THRESHOLD);
+			CHECK(chatter.buttons[MOUSE_BUTTON_LEFT].blocks == 2);
+
+			debounce_cleanup(&chatter);
+		}
+
+		debounce_cleanup(&bounce);
+	}
+
+	// The other half of the same fault: a worn switch reports a second DOWN with
+	// no release between them. There is no dwell to consult, and the system is
+	// still holding the button, so it has to be swallowed - delivering it leaves
+	// the button stuck down and a window following the pointer.
+	{
+		DebounceManager hold;
+		CHECK(debounce_init(&hold));
+		debounce_set_monitored(&hold, MOUSE_BUTTON_LEFT, true);
+		debounce_set_threshold(&hold, MOUSE_BUTTON_LEFT, 50, 1, 200);
+		debounce_set_hybrid_heuristic(&hold, false);
+
+		MouseEvent h[2] = {0};
+		for (int i = 0; i < 2; i++)
+		{
+			h[i].button = MOUSE_BUTTON_LEFT;
+			h[i].x = 100;
+			h[i].y = 100;
+			h[i].is_down = true;
+		}
+
+		h[0].timestamp = 3000;
+		h[1].timestamp = 3003;
+
+		CHECK(!debounce_process_event_ex(&hold, &h[0], &decision));
+		CHECK(hold.buttons[MOUSE_BUTTON_LEFT].system_down);
+		CHECK(!hold.buttons[MOUSE_BUTTON_LEFT].hasDwell);
+
+		CHECK(debounce_process_event_ex(&hold, &h[1], &decision));
+		CHECK(decision.blocked);
+		CHECK(decision.reason == DEBOUNCE_REASON_BLOCK_THRESHOLD);
+
+		debounce_cleanup(&hold);
+	}
+
+	// Resolution: the millisecond timestamps say 40 ms, the measured interval is
+	// 60 ms. With GetTickCount64 alone the press below would be blocked, because
+	// every real duration is rounded to a 15.6 ms step - 50 and 60 ms thresholds
+	// then block identical gaps and the three presets behave as two. The hook's
+	// microsecond interval is what settles it.
+	{
+		DebounceManager precise;
+		CHECK(debounce_init(&precise));
+		debounce_set_monitored(&precise, MOUSE_BUTTON_LEFT, true);
+		debounce_set_threshold(&precise, MOUSE_BUTTON_LEFT, 50, 1, 200);
+		debounce_set_hybrid_heuristic(&precise, false);
+
+		MouseEvent p[4] = {0};
+		for (int i = 0; i < 4; i++)
+		{
+			p[i].button = MOUSE_BUTTON_LEFT;
+			p[i].x = 10;
+			p[i].y = 10;
+		}
+
+		// A 10 ms press: short enough to be chatter, so the next fast press is
+		// the one the threshold has to judge.
+		p[0].timestamp = 4000;
+		p[0].is_down = true;
+		p[1].timestamp = 4010;
+		p[1].is_down = false;
+		p[1].gap_us = 10000;
+
+		// 40 ms on the coarse clock, 60 ms in reality: outside the threshold
+		p[2].timestamp = 4050;
+		p[2].is_down = true;
+		p[2].gap_us = 60000;
+
+		CHECK(!debounce_process_event_ex(&precise, &p[0], &decision));
+		CHECK(!debounce_process_event_ex(&precise, &p[1], &decision));
+
+		// Which clock the verdict uses is a compile-time choice, and both paths
+		// are asserted here so neither can rot: the coarse clock says 40 ms
+		// (inside 50, so block), the measured interval says 60 ms (outside, so
+		// deliver).
+#if DEBOUNCE_USE_MICROSECOND_INTERVALS
+		CHECK(!debounce_process_event_ex(&precise, &p[2], &decision));
+		CHECK(!decision.blocked);
+		CHECK(decision.elapsed_us == 60000);
+#else
+		CHECK(debounce_process_event_ex(&precise, &p[2], &decision));
+		CHECK(decision.blocked);
+		CHECK(decision.elapsed_us == 40000);
+#endif
+		CHECK(decision.elapsed_ms == 40);
+
+		debounce_cleanup(&precise);
+	}
+
+	// The same trap in the other direction: 60 ms on the coarse clock, 40 ms in
+	// reality, so this press is inside the threshold and has to be swallowed
+	{
+		DebounceManager precise;
+		CHECK(debounce_init(&precise));
+		debounce_set_monitored(&precise, MOUSE_BUTTON_LEFT, true);
+		debounce_set_threshold(&precise, MOUSE_BUTTON_LEFT, 50, 1, 200);
+		debounce_set_hybrid_heuristic(&precise, false);
+
+		MouseEvent p[4] = {0};
+		for (int i = 0; i < 4; i++)
+		{
+			p[i].button = MOUSE_BUTTON_LEFT;
+			p[i].x = 10;
+			p[i].y = 10;
+		}
+
+		p[0].timestamp = 5000;
+		p[0].is_down = true;
+		p[1].timestamp = 5010;
+		p[1].is_down = false;
+		p[1].gap_us = 10000;
+		p[2].timestamp = 5070;
+		p[2].is_down = true;
+		p[2].gap_us = 40000;
+
+		CHECK(!debounce_process_event_ex(&precise, &p[0], &decision));
+		CHECK(!debounce_process_event_ex(&precise, &p[1], &decision));
+
+		// The mirror image: coarse says 60 ms (outside, deliver), measured says
+		// 40 ms (inside, block)
+#if DEBOUNCE_USE_MICROSECOND_INTERVALS
+		CHECK(debounce_process_event_ex(&precise, &p[2], &decision));
+		CHECK(decision.blocked);
+		CHECK(decision.elapsed_us == 40000);
+#else
+		CHECK(!debounce_process_event_ex(&precise, &p[2], &decision));
+		CHECK(!decision.blocked);
+		CHECK(decision.elapsed_us == 60000);
+#endif
+		CHECK(decision.elapsed_ms == 60);
+
+		debounce_cleanup(&precise);
+	}
 
 	// A press that was delivered but only just cleared the threshold is a near
 	// miss: the engine keeps it, the window reports it. This is the evidence a
@@ -1342,13 +1565,16 @@ static void test_event_history(void)
 {
 	printf("event history\n");
 
-	EventHistory history;
+	// Static: the ring is 96 entries of a fairly wide record, and /analyze starts
+	// complaining about stack use well before that (C6262 at 16 KB). The test
+	// process is single threaded, so sharing the storage changes nothing.
+	static EventHistory history;
 	CHECK(event_history_init(&history) == true);
 
 	TraceEntry entry;
 	memset(&entry, 0, sizeof(entry));
 
-	TraceEntry out[8];
+	static TraceEntry out[8];
 	CHECK(event_history_copy(&history, out, ARRAYSIZE(out)) == 0);
 
 	for (int i = 0; i < 5; i++)
@@ -2058,7 +2284,10 @@ static void test_signal_ring(void)
 {
 	printf("signal ring\n");
 
-	SignalRing ring;
+	// Static: the histogram is 28 KB (seven buttons, two classes, two outcomes,
+	// 256 buckets) and /analyze flags that much stack (C6262). One test process,
+	// one thread, so sharing the storage changes nothing.
+	static SignalRing ring;
 	signal_ring_init(&ring);
 
 	// The bucket is the elapsed interval the engine actually compares.
@@ -2067,7 +2296,7 @@ static void test_signal_ring(void)
 	CHECK(signal_ring_bucket(5) == 5);
 	CHECK(signal_ring_bucket(SIGNAL_RING_BUCKET_COUNT) == SIGNAL_RING_BUCKET_COUNT);
 	CHECK(signal_ring_bucket(SIGNAL_RING_BUCKET_COUNT + 1) == SIGNAL_RING_BUCKET_COUNT);
-	CHECK(signal_ring_bucket(200) == SIGNAL_RING_BUCKET_COUNT);
+	CHECK(signal_ring_bucket(SIGNAL_RING_BUCKET_COUNT + 1000) == SIGNAL_RING_BUCKET_COUNT);
 
 	// The sample window must not reach past the last bucket. If it did, every
 	// gap between bucket 64 and the window would be squashed into bucket 64, so
@@ -2079,34 +2308,47 @@ static void test_signal_ring(void)
 		CHECK(signal_ring_samples(&ring, i) == 0);
 
 	// Every accepted interval is recorded, whether the engine blocked it or not:
-	// "blocked only" is what starved the histogram in the first place.
-	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 5);
-	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 5);
-	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 65);
+	// "blocked only" is what starved the histogram in the first place. The two
+	// classes are separate rows, because splitting by "was it blocked" would just
+	// split the data at the threshold (see signal_ring.h).
+	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 5, SIGNAL_CLASS_CHATTER, false);
+	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 5, SIGNAL_CLASS_CLICK, false);
+	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 400, SIGNAL_CLASS_CLICK, false);
+
 	CHECK(signal_ring_samples(&ring, MOUSE_BUTTON_LEFT) == 3);
-	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, 5) == 2);
-	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, 64) == 1);
-	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, 1) == 0);
+	CHECK(signal_ring_class_samples(&ring, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CHATTER) == 1);
+	CHECK(signal_ring_class_samples(&ring, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CLICK) == 2);
+	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CHATTER, false, 5) == 1);
+	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CLICK, false, 5) == 1);
+
+	// Past the window it saturates at the last bucket instead of overrunning it
+	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CLICK, false,
+								   SIGNAL_RING_BUCKET_COUNT) == 1);
+	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CHATTER, false, 5) == 1);
 	CHECK(signal_ring_samples(&ring, MOUSE_BUTTON_RIGHT) == 0);
 
-	// Reset clears only the requested button and is safe on bad input
+	// Reset clears only the requested button and both of its classes
 	signal_ring_reset(&ring, MOUSE_BUTTON_LEFT);
 	CHECK(signal_ring_samples(&ring, MOUSE_BUTTON_LEFT) == 0);
-	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, 5) == 0);
+	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CHATTER, false, 5) == 0);
 
 	signal_ring_init(NULL);
-	signal_ring_note_interval(NULL, MOUSE_BUTTON_LEFT, 1);
+	signal_ring_note_interval(NULL, MOUSE_BUTTON_LEFT, 1, SIGNAL_CLASS_CHATTER, false);
 	signal_ring_reset(NULL, MOUSE_BUTTON_LEFT);
 	CHECK(signal_ring_samples(NULL, MOUSE_BUTTON_LEFT) == 0);
-	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, 99) == 0);
-	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_UNKNOWN, 1) == 0);
+	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CLICK, false, 99) == 0);
+	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_UNKNOWN, SIGNAL_CLASS_CLICK, false, 1) == 0);
+	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_COUNT, false, 1) == 0);
 }
 
 static void test_learning(void)
 {
 	printf("learning\n");
 
-	SignalRing ring;
+	// Static: the histogram is 28 KB (seven buttons, two classes, two outcomes,
+	// 256 buckets) and /analyze flags that much stack (C6262). One test process,
+	// one thread, so sharing the storage changes nothing.
+	static SignalRing ring;
 	LearningAdvice advice;
 	uint32_t thresholds[MOUSE_BUTTON_COUNT];
 	uint32_t samples = 0;
@@ -2123,63 +2365,108 @@ static void test_learning(void)
 	CHECK(advice.suggested_ms[MOUSE_BUTTON_LEFT] == 0);
 	CHECK(advice.seq == 0);
 
-	// 31 samples are not enough: P80 of 31 would still be dominated by one point
-	for (uint32_t i = 0; i < LEARNING_MIN_SAMPLES - 1; i++)
-		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 5);
-	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 50, &samples) == 0);
-	CHECK(samples == LEARNING_MIN_SAMPLES - 1);
+	// Chatter alone is not enough: without a click population there is no
+	// ceiling, and a suggestion with no ceiling is what used to recommend 25 ms
+	// for a 50 ms threshold.
+	for (uint32_t i = 0; i < LEARNING_MIN_SAMPLES; i++)
+		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 20, SIGNAL_CLASS_CHATTER, false);
+	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 10, &samples) == 0);
+	CHECK(samples == LEARNING_MIN_SAMPLES); // the count still reports the evidence
 
-	// The 32nd sample is a 64 ms outlier - the widest gap the sampler accepts.
-	// P80 needs 26 hits, so the raw answer is just above the 5 ms chatter; one
-	// outlier must not set the policy. The relative limit then raises it to half
-	// the current 50 ms threshold, which is the intended guard against a jump.
-	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 64);
-	CHECK(signal_ring_samples(&ring, MOUSE_BUTTON_LEFT) == LEARNING_MIN_SAMPLES);
-	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 50, &samples) == 25);
-	CHECK(samples == LEARNING_MIN_SAMPLES);
+	// A human floor of 200 ms appears. Chatter tail 20 + margin 4 = 24, and the
+	// policy ceiling for a current 10 is 15, so the answer is 15 - a raise, and
+	// far below the 200 ms the user actually clicks at.
+	for (uint32_t i = 0; i < LEARNING_MIN_CLICK_SAMPLES; i++)
+		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 200, SIGNAL_CLASS_CLICK, false);
+	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 10, NULL) == 15);
 
-	// A saturated 64 ms bucket stays at 64, never 200
+	// Never downward: the same samples against a threshold already above them
+	// produce nothing. Lowering is the only change that can hurt immediately, and
+	// passive data is biased towards the gaps the filter already rejects.
+	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 50, NULL) == 0);
+
+	// The two populations have met: covering 140 ms of chatter would need a value
+	// at or above the 150 ms the user actually clicks at. Silence is the answer;
+	// a number here would be the "it ate my double click" bug with a delay.
 	signal_ring_reset(&ring, MOUSE_BUTTON_LEFT);
 	for (uint32_t i = 0; i < LEARNING_MIN_SAMPLES; i++)
-		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 64);
-	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 50, NULL) == 65);
+		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 140, SIGNAL_CLASS_CHATTER, false);
+	for (uint32_t i = 0; i < LEARNING_MIN_CLICK_SAMPLES; i++)
+		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 150, SIGNAL_CLASS_CLICK, false);
+	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 10, NULL) == 0);
 
 	// A zero gap is the most certain chatter there is: both events fell inside
-	// one 15.6 ms clock tick. It has to be sampled, not discarded as "no
-	// measurement" - discarding those is what kept the histogram empty.
+	// one clock tick. It lands in bucket 1 and the margin carries it clear.
 	signal_ring_reset(&ring, MOUSE_BUTTON_LEFT);
 	for (uint32_t i = 0; i < LEARNING_MIN_SAMPLES; i++)
-		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 0);
-	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, 1) == LEARNING_MIN_SAMPLES);
-	// The raw answer is 2 ms, lifted to the 25 ms floor of a 50 ms threshold.
-	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 50, NULL) == 25);
+		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 0, SIGNAL_CLASS_CHATTER, false);
+	for (uint32_t i = 0; i < LEARNING_MIN_CLICK_SAMPLES; i++)
+		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 200, SIGNAL_CLASS_CLICK, false);
+	CHECK(signal_ring_bucket_value(&ring, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CHATTER, false, 1) ==
+		  LEARNING_MIN_SAMPLES);
+	// 1 + 4 = 5, cut down to the 50% policy ceiling of a current 2
+	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 2, NULL) == 3);
 
-	// Relative limit: a current threshold of 10 cannot jump past 15
+	// The click floor caps the answer even when the chatter would allow more:
+	// chatter 40 + margin 6 = 46, but 40% of a 100 ms floor is 40.
 	signal_ring_reset(&ring, MOUSE_BUTTON_LEFT);
 	for (uint32_t i = 0; i < LEARNING_MIN_SAMPLES; i++)
-		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 60);
-	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 10, &samples) == 15);
-	// 61 ms raw is lifted to the 100 ms floor when the current value is 200.
-	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 200, NULL) == 100);
+		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 40, SIGNAL_CLASS_CHATTER, false);
+	for (uint32_t i = 0; i < LEARNING_MIN_CLICK_SAMPLES; i++)
+		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 100, SIGNAL_CLASS_CLICK, false);
+	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 30, NULL) == 40);
 
-	// A suggestion equal to the threshold already in force is not a suggestion.
-	// Adopting it changes nothing while still wiping the samples and reporting
-	// success, which reads as "I clicked adopt and nothing happened".
-	signal_ring_reset(&ring, MOUSE_BUTTON_LEFT);
-	for (uint32_t i = 0; i < LEARNING_MIN_SAMPLES; i++)
-		signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 40);
-	// P80 bucket 40 -> raw 41; asking with current 41 must come back empty
-	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 41, &samples) == 0);
-	CHECK(samples == LEARNING_MIN_SAMPLES);
-	// Another threshold still gets an answer
-	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 50, NULL) == 41);
+	// Adopting must not need the samples thrown away: the same evidence against
+	// the adopted value produces nothing, so the advice does not come back on the
+	// next gesture. That is what replaced "clear the ring after adopting" - and
+	// the clearing had to go, because with the profile on disk it would have
+	// persisted the loss.
+	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 40, NULL) == 0);
 
-	// Suggestions are per button; untouched buttons stay silent
+	// Suggestions are per button; untouched buttons stay silent.
+	// The threshold has to be the one the samples argue against (30), because a
+	// suggestion may never lower a threshold and 50 would silence it.
+	thresholds[MOUSE_BUTTON_LEFT] = 30;
 	learning_advice_from_ring(&advice, &ring, thresholds);
-	CHECK(advice.suggested_ms[MOUSE_BUTTON_LEFT] > 0);
+	CHECK(advice.suggested_ms[MOUSE_BUTTON_LEFT] == 40);
 	CHECK(advice.samples[MOUSE_BUTTON_LEFT] == LEARNING_MIN_SAMPLES);
 	CHECK(advice.suggested_ms[MOUSE_BUTTON_RIGHT] == 0);
+	CHECK(advice.samples[MOUSE_BUTTON_RIGHT] == 0);
+
+	// The sequence number is what tells the menu the advice changed; it is the
+	// total evidence, so a new frame with no new samples does not repaint
 	CHECK(advice.seq == LEARNING_MIN_SAMPLES);
+
+	// Shadow evaluation: what a candidate would have done, counted on the samples
+	// themselves rather than estimated. This is the number that turns "adopt"
+	// from a leap of faith into a decision.
+	signal_ring_reset(&ring, MOUSE_BUTTON_LEFT);
+	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 45, SIGNAL_CLASS_CLICK, false);
+	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 45, SIGNAL_CLASS_CLICK, false);
+	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 35, SIGNAL_CLASS_CHATTER, true);
+
+	uint32_t would_block = 0;
+	uint32_t would_unblock = 0;
+
+	learning_shadow_evaluate(&ring, MOUSE_BUTTON_LEFT, 50, &would_block, &would_unblock);
+	CHECK(would_block == 2);   // both delivered 45 ms presses sit inside 50
+	CHECK(would_unblock == 0); // the blocked 35 ms press is inside it too
+
+	learning_shadow_evaluate(&ring, MOUSE_BUTTON_LEFT, 40, &would_block, &would_unblock);
+	CHECK(would_block == 0);   // 45 ms is outside 40, so nothing changes
+	CHECK(would_unblock == 0); // 35 ms is inside 40, still blocked
+
+	learning_shadow_evaluate(&ring, MOUSE_BUTTON_LEFT, 30, &would_block, &would_unblock);
+	CHECK(would_block == 0);
+	CHECK(would_unblock == 1); // the blocked 35 ms press would go through again
+
+	// Degenerate input reports zero rather than a stale count
+	learning_shadow_evaluate(NULL, MOUSE_BUTTON_LEFT, 50, &would_block, &would_unblock);
+	CHECK(would_block == 0 && would_unblock == 0);
+	learning_shadow_evaluate(&ring, MOUSE_BUTTON_LEFT, 0, &would_block, &would_unblock);
+	CHECK(would_block == 0 && would_unblock == 0);
+	learning_shadow_evaluate(&ring, MOUSE_BUTTON_UNKNOWN, 50, &would_block, &would_unblock);
+	CHECK(would_block == 0 && would_unblock == 0);
 
 	// Degenerate input never suggests a change
 	CHECK(learning_suggest_threshold(NULL, MOUSE_BUTTON_LEFT, 50, &samples) == 0);
@@ -2746,7 +3033,10 @@ static void test_learning_service_unstarted(void)
 	CHECK(!service.cs_alive);
 
 	// Starting with bad arguments must not create anything either
-	SignalRing ring;
+	// Static: the histogram is 28 KB (seven buttons, two classes, two outcomes,
+	// 256 buckets) and /analyze flags that much stack (C6262). One test process,
+	// one thread, so sharing the storage changes nothing.
+	static SignalRing ring;
 	signal_ring_init(&ring);
 
 	CHECK(!learning_service_start(NULL, &ring, stub_threshold_provider, NULL));
@@ -2920,10 +3210,28 @@ static void test_context_menu_pause(void)
 	CHECK(debounce_init(&debounce));
 
 	// ------------------------------------------------ not paused: four entries
-	CHECK(context_menu_create(&manager, &debounce, &prefs, true, &advice, &policy, false));
+	CHECK(context_menu_create(&manager, &debounce, &prefs, true, &advice, &policy, false, false));
 
 	HMENU advanced = find_popup_by_title(manager.menu, lang_str(STR_ADVANCED));
 	CHECK(advanced != NULL);
+
+	// Autostart off: the entry stays a plain toggle. Its only child configures
+	// what happens when Windows starts the program, which is nothing while the
+	// program is not registered to start with Windows.
+	if (advanced)
+	{
+		int autostart_position = -1;
+		for (int i = 0; i < GetMenuItemCount(advanced); i++)
+		{
+			if (menu_item_id(advanced, i) == IDM_TOGGLE_AUTOSTART)
+				autostart_position = i;
+		}
+
+		CHECK(autostart_position >= 0);
+
+		if (autostart_position >= 0)
+			CHECK(GetSubMenu(advanced, autostart_position) == NULL);
+	}
 
 	HMENU pause_menu = advanced ? find_popup_by_title(advanced, lang_str(STR_PAUSE_CONTEXT)) : NULL;
 	CHECK(pause_menu != NULL);
@@ -2941,7 +3249,7 @@ static void test_context_menu_pause(void)
 	}
 
 	// --------------------------------------- paused: resume on top, then a rule
-	CHECK(context_menu_create(&manager, &debounce, &prefs, true, &advice, &policy, true));
+	CHECK(context_menu_create(&manager, &debounce, &prefs, true, &advice, &policy, true, false));
 
 	advanced = find_popup_by_title(manager.menu, lang_str(STR_ADVANCED));
 	pause_menu = advanced ? find_popup_by_title(advanced, lang_str(STR_PAUSE_CONTEXT)) : NULL;
@@ -2964,10 +3272,302 @@ static void test_context_menu_pause(void)
 			CHECK(menu_item_id(pause_menu, i) != IDM_PAUSE_CONTEXT);
 	}
 
+	// ------------------------------------------- autostart on: one child appears
+	//
+	// The same entry becomes a submenu whose single child decides whether the
+	// window shows up at logon. Checked state follows the preference, so the menu
+	// can be read as "what will happen next time Windows starts me".
+	{
+		Preferences with_start = prefs;
+		with_start.open_window_on_start = false;
+
+		CHECK(context_menu_create(&manager, &debounce, &with_start, true, &advice, &policy, false,
+								  true));
+
+		advanced = find_popup_by_title(manager.menu, lang_str(STR_ADVANCED));
+		CHECK(advanced != NULL);
+
+		HMENU autostart_menu = advanced ? find_popup_by_title(advanced, lang_str(STR_AUTOSTART)) : NULL;
+		CHECK(autostart_menu != NULL);
+
+		if (autostart_menu)
+		{
+			CHECK(GetMenuItemCount(autostart_menu) == 1);
+			CHECK(menu_item_id(autostart_menu, 0) == IDM_TOGGLE_OPEN_ON_START);
+
+			// Unchecked because open_window_on_start is false in this copy
+			CHECK((GetMenuState(autostart_menu, 0, MF_BYPOSITION) & MF_CHECKED) == 0);
+		}
+
+		with_start.open_window_on_start = true;
+
+		CHECK(context_menu_create(&manager, &debounce, &with_start, true, &advice, &policy, false,
+								  true));
+
+		advanced = find_popup_by_title(manager.menu, lang_str(STR_ADVANCED));
+		autostart_menu = advanced ? find_popup_by_title(advanced, lang_str(STR_AUTOSTART)) : NULL;
+		CHECK(autostart_menu != NULL);
+
+		if (autostart_menu)
+			CHECK((GetMenuState(autostart_menu, 0, MF_BYPOSITION) & MF_CHECKED) != 0);
+	}
+
 	context_menu_destroy(&manager);
 	CHECK(manager.menu == NULL);
 
 	debounce_cleanup(&debounce);
+}
+
+// The line budget of the release notes
+//
+// A release entry is read standing up, in a read-only text box, so a version that
+// needs ten lines to explain itself did not explain itself. The user's rule: a
+// major release (x.y.0) gets five lines, a minor one (x.y.z) three.
+//
+// This is asserted rather than trusted, because it is exactly the kind of rule
+// that is followed for two releases and then quietly forgotten - and the failure
+// mode is invisible: nobody reads their own changelog.
+static void test_version_notes_budget(void)
+{
+	printf("version notes budget\n");
+
+	Language saved = language_get();
+
+	for (int language = 0; language < LANG_COUNT; language++)
+	{
+		language_set((Language)language);
+
+		const wchar_t *text = lang_str(STR_VERSION_NOTES_TEXT);
+		const wchar_t *line = text;
+		int entry_lines = 0;
+		int limit = 0;
+		bool inside = false;
+		int entries = 0;
+
+		while (*line)
+		{
+			const wchar_t *end = line;
+			while (*end && *end != L'\n')
+				end++;
+
+			size_t length = (size_t)(end - line);
+			bool is_entry = length > 5 && iswdigit(line[0]) && line[1] == L'.' &&
+							iswdigit(line[2]) && line[3] == L'.' && iswdigit(line[4]);
+
+			if (is_entry)
+			{
+				// Before starting a new entry, the previous one has to be within its
+				// budget. Asserting here means a failing line number points at the
+				// entry above the one being read, which is the one at fault.
+				if (inside)
+					CHECK(entry_lines <= limit);
+
+				int patch = line[4] - L'0';
+				limit = (patch == 0) ? 5 : 3;
+				entry_lines = 1;
+				inside = true;
+				entries++;
+			}
+			else if (inside && length > 0)
+			{
+				entry_lines++;
+			}
+
+			line = (*end) ? end + 1 : end;
+		}
+
+		if (inside)
+			CHECK(entry_lines <= limit);
+
+		// A guard on the guard: if the parser stops recognising entries, every
+		// assertion above becomes vacuous and the test would pass on anything.
+		CHECK(entries >= 10);
+	}
+
+	language_set(saved);
+}
+
+// The rule behind "open the window at start-up"
+//
+// One preference, three outcomes: a manual launch always shows the window, a logon
+// launch follows the preference. This is the part that would be a bug if it were
+// inverted, so it is asserted rather than eyeballed.
+static void test_open_window_policy(void)
+{
+	printf("open window on start\n");
+
+	Preferences prefs;
+	memset(&prefs, 0, sizeof(prefs));
+
+	prefs.open_window_on_start = true;
+	CHECK(preferences_open_window(&prefs, false));
+	CHECK(preferences_open_window(&prefs, true));
+
+	prefs.open_window_on_start = false;
+
+	// Manual launch: the user double-clicked the programme and expects a window
+	CHECK(preferences_open_window(&prefs, false));
+
+	// Logon launch: stay in the tray, which is what the setting is for
+	CHECK(!preferences_open_window(&prefs, true));
+
+	// No preferences yet (start-up order): show the window rather than nothing
+	CHECK(preferences_open_window(NULL, true));
+	CHECK(preferences_open_window(NULL, false));
+
+	// The menu command that flips it is routed like every other menu entry
+	CHECK(command_classify(IDM_TOGGLE_OPEN_ON_START) == COMMAND_GROUP_MENU);
+}
+
+// Persistence of the learning histograms: what "it learned yesterday" means.
+//
+// Every case runs against a file in %TEMP%, so the test can never touch the
+// profile of whoever is running it - the real path is built by the same code the
+// program uses, and that is the only part worth not testing here.
+static void test_profile_store(void)
+{
+	printf("profile store\n");
+
+	wchar_t directory[MAX_PATH];
+	CHECK(GetTempPathW(ARRAYSIZE(directory), directory) > 0);
+
+	wchar_t path[MAX_PATH];
+	CHECK(SUCCEEDED(StringCchPrintfW(path, ARRAYSIZE(path), L"%smm_profile_test.dat", directory)));
+
+	wchar_t backup[MAX_PATH];
+	CHECK(SUCCEEDED(StringCchPrintfW(backup, ARRAYSIZE(backup), L"%s.bak", path)));
+
+	DeleteFileW(path);
+	DeleteFileW(backup);
+
+	// No file yet: not an error, the first run looks exactly like this
+	static SignalRing ring;
+	signal_ring_init(&ring);
+	CHECK(!profile_store_load_from(&ring, path));
+	CHECK(signal_ring_samples(&ring, MOUSE_BUTTON_LEFT) == 0);
+
+	// Fill it, save, and read it back into a ring that starts empty
+	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 0, SIGNAL_CLASS_CHATTER, true);
+	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 0, SIGNAL_CLASS_CHATTER, true);
+	signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, 120, SIGNAL_CLASS_CLICK, false);
+	signal_ring_note_interval(&ring, MOUSE_BUTTON_RIGHT, 30, SIGNAL_CLASS_CHATTER, true);
+
+	CHECK(profile_store_save_to(&ring, path));
+	CHECK(GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
+
+	static SignalRing restored;
+	signal_ring_init(&restored);
+	CHECK(profile_store_load_from(&restored, path));
+
+	// The zero gaps landed in bucket 1 and survived as counts, not as a rounded
+	// summary: the advice walks these buckets, so an approximation here would be
+	// an approximation of every suggestion after a restart
+	CHECK(signal_ring_bucket_value(&restored, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CHATTER, true, 1) == 2);
+	CHECK(signal_ring_bucket_value(&restored, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CLICK, false, 120) == 1);
+	CHECK(signal_ring_class_samples(&restored, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CHATTER) == 2);
+	CHECK(signal_ring_class_samples(&restored, MOUSE_BUTTON_LEFT, SIGNAL_CLASS_CLICK) == 1);
+	CHECK(signal_ring_class_samples(&restored, MOUSE_BUTTON_RIGHT, SIGNAL_CLASS_CHATTER) == 1);
+	CHECK(signal_ring_samples(&restored, MOUSE_BUTTON_MIDDLE) == 0);
+
+	// Damage the payload: the CRC has to reject it, and the file has to be kept
+	// as .bak rather than deleted - a corrupt file is evidence
+	{
+		HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+								  FILE_ATTRIBUTE_NORMAL, NULL);
+		CHECK(file != INVALID_HANDLE_VALUE);
+
+		LARGE_INTEGER offset;
+		offset.QuadPart = 40; // inside the payload, past the header
+		CHECK(SetFilePointerEx(file, offset, NULL, FILE_BEGIN));
+
+		DWORD written = 0;
+		unsigned char junk[4] = {0xDE, 0xAD, 0xBE, 0xEF};
+		CHECK(WriteFile(file, junk, 4, &written, NULL) && written == 4);
+		CloseHandle(file);
+	}
+
+	static SignalRing damaged;
+	signal_ring_init(&damaged);
+	CHECK(!profile_store_load_from(&damaged, path));
+	CHECK(signal_ring_samples(&damaged, MOUSE_BUTTON_LEFT) == 0); // nothing half applied
+	CHECK(GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES);
+	CHECK(GetFileAttributesW(backup) != INVALID_FILE_ATTRIBUTES);
+
+	DeleteFileW(backup);
+
+	// A truncated file (a crash in the middle of an older writer) is rejected the
+	// same way, not read as zeros
+	CHECK(profile_store_save_to(&ring, path));
+	{
+		HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		CHECK(file != INVALID_HANDLE_VALUE);
+		CHECK(SetEndOfFile(file)); // cut to zero bytes
+		CloseHandle(file);
+	}
+
+	static SignalRing truncated;
+	signal_ring_init(&truncated);
+	CHECK(!profile_store_load_from(&truncated, path));
+	DeleteFileW(backup);
+	DeleteFileW(path);
+
+	// Degenerate arguments never touch the disk
+	CHECK(!profile_store_save_to(NULL, path));
+	CHECK(!profile_store_save_to(&ring, NULL));
+	CHECK(!profile_store_load_from(&ring, NULL));
+
+	// "Restore defaults" means forget: the file has to go, otherwise the old
+	// samples come back on the next launch and the button looks like it did
+	// nothing. Deleting something that is not there is the same outcome.
+	CHECK(profile_store_save_to(&ring, path));
+	CHECK(GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
+
+	// profile_store_forget() acts on the real per-user path, so this only asserts
+	// the contract that matters for a saved test file: it must be deletable.
+	CHECK(DeleteFileW(path));
+}
+
+// The arithmetic that decides "wedged" from "asleep".
+//
+// This is the whole of issue #4 in one function: a laptop that slept for two
+// hours looked exactly like a process stuck for two hours, so the watchdog wrote
+// a dump for a program that was fine - and on Windows 7 that dump killed it.
+static void test_hang_watchdog(void)
+{
+	printf("hang watchdog\n");
+
+	// Nothing has been promised before the first heartbeat
+	CHECK(hang_watchdog_judge(5000, 0, false) == HANG_JUDGE_WAIT);
+	CHECK(hang_watchdog_judge(5000, 0, true) == HANG_JUDGE_WAIT);
+
+	// A quiet machine under the timeout is normal
+	CHECK(hang_watchdog_judge(5000, 1000, false) == HANG_JUDGE_WAIT);
+	CHECK(hang_watchdog_judge(HANG_WATCHDOG_TIMEOUT_MS - 1 + 1000, 1000, false) == HANG_JUDGE_WAIT);
+
+	// Silent past the timeout, window not answering: this is the one case that
+	// deserves a report
+	CHECK(hang_watchdog_judge(1000 + HANG_WATCHDOG_TIMEOUT_MS, 1000, false) == HANG_JUDGE_STALL);
+	CHECK(hang_watchdog_judge(1000 + HANG_WATCHDOG_TIMEOUT_MS + 5000, 1000, false) == HANG_JUDGE_STALL);
+
+	// Same silence, but the window still answers: the UI thread is alive, so the
+	// gap was the clock, not the process
+	CHECK(hang_watchdog_judge(1000 + HANG_WATCHDOG_TIMEOUT_MS + 5000, 1000, true) == HANG_JUDGE_JUMP);
+
+	// Two hours of sleep (the report from issue #4: uptime 7,939 s, last click
+	// 7,190 s before the crash). Never a stall, even with no window to ask.
+	CHECK(hang_watchdog_judge(1000 + 7200 * 1000, 1000, false) == HANG_JUDGE_JUMP);
+
+	// Whatever a loaded machine does, it does not miss beats for a hundred
+	// seconds; past that it is a time jump
+	CHECK(hang_watchdog_judge(1000 + HANG_WATCHDOG_TIMEOUT_MS * HANG_WATCHDOG_JUMP_FACTOR, 1000,
+							  false) == HANG_JUDGE_STALL);
+	CHECK(hang_watchdog_judge(1000 + HANG_WATCHDOG_TIMEOUT_MS * HANG_WATCHDOG_JUMP_FACTOR + 1, 1000,
+							  false) == HANG_JUDGE_JUMP);
+
+	// The clock corrected backwards (NTP, daylight saving, a user setting the
+	// time) must not wrap into a huge gap
+	CHECK(hang_watchdog_judge(500, 1000, false) == HANG_JUDGE_JUMP);
+	CHECK(hang_watchdog_judge(0, 1000, false) == HANG_JUDGE_JUMP);
 }
 
 int main(void)
@@ -2997,6 +3597,10 @@ int main(void)
 
 	// 1.2.0 modules
 	test_hook_watchdog();
+	test_hang_watchdog();
+	test_open_window_policy();
+	test_version_notes_budget();
+	test_profile_store();
 	test_app_controller();
 	test_block_log();
 	test_block_log_files();

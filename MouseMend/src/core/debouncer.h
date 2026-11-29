@@ -26,6 +26,40 @@
 // of the day.
 #define DEBOUNCE_CHATTER_ARM_MS 60000u
 
+// Which clock the threshold decision compares against.
+//
+//   0 = milliseconds, from MouseEvent.timestamp (GetTickCount64). This is the
+//       default: the clock every timer, log line and window already uses, and
+//       the behaviour the product has been shipped and tested with. Its
+//       resolution is ~15.6 ms, so a 50 ms and a 60 ms threshold block the same
+//       gaps - the three presets behave as two.
+//
+//   1 = microseconds, from MouseEvent.gap_us (QueryPerformanceCounter). The real
+//       interval, so the presets are actually distinct. The hook always measures
+//       it; this switch only decides whether the decision uses it.
+//
+// Both paths are kept so the choice can be reversed by one line if microsecond
+// timing ever behaves differently on a machine we cannot reproduce. Compile-time
+// on purpose: a runtime switch would mean two code paths inside the decision and
+// nobody would know which one a bug report came from.
+#define DEBOUNCE_USE_MICROSECOND_INTERVALS 0
+
+// A press held shorter than this cannot have been made by a hand, so the press
+// that follows it is the second contact of the same physical event.
+//
+// Twelve, not five: the hook timestamps come from GetTickCount64, which advances
+// in steps of about 15.6 ms, so every duration is 0 / 15.6 / 31.2 ... The line
+// therefore falls between "the press lasted less than one clock step" (0) and
+// "at least one" (15.6), and a human press is always several steps. When the
+// timestamps move to QueryPerformanceCounter this number starts to mean what it
+// says, and can be tightened to the 8-12 ms range firmware uses.
+//
+// The cost of being wrong in each direction is not symmetric. Too high, and a
+// genuinely short click is treated as chatter - once, before the next real click
+// corrects it. Too low, and a fast double click is eaten, which is the complaint
+// this whole change exists to remove. So the value leans high.
+#define DEBOUNCE_BOUNCE_DWELL_MS 12u
+
 // Debounce configuration for a single button
 // Aligned to a cache line so that per-button updates never share a cache line.
 typedef struct
@@ -34,6 +68,21 @@ typedef struct
 	uint64_t downTime;		 // Timestamp when the button was pressed
 	uint64_t lastDownTime;	 // Timestamp of the previous press (diagnostics only)
 	uint64_t pressGapMs;	 // Gap between the last two presses (diagnostics only)
+
+	// How long the last *delivered* press was held.
+	//
+	// The gap alone cannot tell a bounce from a fast double click: both arrive
+	// milliseconds after the previous event, and the threshold cannot separate
+	// them without eating one of the two. How long the previous press lasted can:
+	// contact chatter is over in a few milliseconds (one clock tick, so it reads
+	// as zero), and no hand presses and releases in under ten.
+	//
+	// Deliberately not derived from downTime: that field is also written for a
+	// press the engine rejects, so `now - downTime` after a blocked press gives
+	// zero and makes the *next* press easier to block - a bug that would look
+	// like "the mouse got worse after it was blocked".
+	uint64_t lastDwellMs;
+	bool hasDwell; // False until a press has been delivered and released
 	uint64_t blockedTime;	 // Timestamp of the press that is waiting for its release
 	uint64_t deferStartTime; // Timestamp when release deferral started
 
@@ -118,6 +167,23 @@ typedef struct
 	bool deferred;		  // This release was held back
 	bool first_event;	  // No earlier event for this button in this session
 	uint64_t elapsed_ms;   // Time since the previous event of this button
+
+	// The same interval in microseconds, as the decision actually used it.
+	//
+	// elapsed_ms is quantised to the ~15.6 ms tick of GetTickCount64, so its
+	// histogram has four usable buckets and 50 ms cannot be told from 60 ms. This
+	// value comes from the hook's QueryPerformanceCounter reading when there is
+	// one, and falls back to elapsed_ms * 1000 when there is not (the first event
+	// of a session, a hook reinstall).
+	uint64_t elapsed_us;
+
+	// Whether the press before this one was too short to be a hand's work.
+	//
+	// This is the classification the learning histogram records (see
+	// signal_ring.h): it separates chatter from deliberate presses without
+	// consulting the threshold, which is what makes the two distributions overlap
+	// in the region the answer lives in.
+	bool previous_was_chatter;
 
 	// Time since the previous *press* of this button, which is what a user means
 	// by "the gap between two clicks". It differs from elapsed_ms whenever the

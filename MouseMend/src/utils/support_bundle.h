@@ -145,3 +145,13 @@ bool support_bundle_write(SupportReport *report, const wchar_t *dump_source,
 // Newest bundle with this prefix in any of the folders support_bundle_write
 // would use. Used on the next start to tell the user where the file went.
 bool support_bundle_find_newest(const wchar_t *prefix, wchar_t *path, size_t path_count);
+
+// The newest bare .dmp kept next to the log.
+//
+// It exists because of the one case where the report matters most: when the
+// bundle itself cannot be written, the dump is moved into the log folder under
+// its own name ("crash_<time>.dmp", see move_dump_next_to_log). The bundle search
+// above only matches "<prefix>-*.zip", so that dump was invisible - the user was
+// never told the report existed, which is the opposite of what the fallback is
+// for.
+bool support_bundle_find_newest_dump(wchar_t *path, size_t path_count);

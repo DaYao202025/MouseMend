@@ -15,6 +15,54 @@ static volatile LONG g_reported = 0;
 
 static HangReportCollectFn g_collector = NULL;
 
+// The window whose responsiveness decides "stall" from "the clock moved".
+static HWND g_window = NULL;
+
+// Whether the UI thread still answers, asked with a timeout so this thread can
+// never be the one that waits forever.
+//
+// WM_NULL is the cheapest message there is: it is not delivered to any handler
+// beyond the default, so this cannot disturb whatever the user is doing.
+static bool window_answers(void)
+{
+	HWND window = g_window;
+
+	if (!window)
+		return false;
+
+	DWORD_PTR ignored = 0;
+	LRESULT answered = SendMessageTimeoutW(window, WM_NULL, 0, 0,
+										   SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &ignored);
+
+	return answered != 0;
+}
+
+HangVerdict hang_watchdog_judge(uint64_t now_ms, uint64_t beat_ms, bool window_answered)
+{
+	if (beat_ms == 0)
+		return HANG_JUDGE_WAIT; // Startup: nothing has been promised yet
+
+	if (now_ms < beat_ms)
+		return HANG_JUDGE_JUMP; // The clock went backwards; nothing to judge
+
+	uint64_t delta = now_ms - beat_ms;
+
+	if (delta < HANG_WATCHDOG_TIMEOUT_MS)
+		return HANG_JUDGE_WAIT;
+
+	// A window that answers is not a hung process. This is what catches a short
+	// sleep (under the jump factor below) and a clock corrected by hand.
+	if (window_answered)
+		return HANG_JUDGE_JUMP;
+
+	// Silence this long is sleep, not a stall: no diagnostic is worth a report
+	// produced by closing the lid.
+	if (delta > (uint64_t)HANG_WATCHDOG_TIMEOUT_MS * HANG_WATCHDOG_JUMP_FACTOR)
+		return HANG_JUDGE_JUMP;
+
+	return HANG_JUDGE_STALL;
+}
+
 // Write the dump and the report for a hang that is happening right now.
 static void capture_hang(void)
 {
@@ -61,21 +109,42 @@ static DWORD WINAPI watchdog_thread(LPVOID param)
 			continue; // No heartbeat yet: startup, nothing to judge
 
 		uint64_t now = GetTickCount64();
-		if (now - beat < HANG_WATCHDOG_TIMEOUT_MS)
-			continue;
 
-		InterlockedExchange(&g_reported, 1);
-		capture_hang();
+		// Ask the window only when the arithmetic says something is wrong: a
+		// SendMessageTimeout on every poll would be a message per two seconds
+		// for nothing.
+		bool answered = (now >= beat && now - beat >= HANG_WATCHDOG_TIMEOUT_MS)
+							? window_answers()
+							: false;
+
+		switch (hang_watchdog_judge(now, beat, answered))
+		{
+		case HANG_JUDGE_WAIT:
+			break;
+
+		case HANG_JUDGE_JUMP:
+			// Resume from sleep, a clock correction, or a window that is fine.
+			// Re-baseline instead of reporting: the next real stall will still
+			// be caught, and this one was our own arithmetic.
+			hang_watchdog_beat();
+			break;
+
+		case HANG_JUDGE_STALL:
+			InterlockedExchange(&g_reported, 1);
+			capture_hang();
+			break;
+		}
 	}
 
 	return 0;
 }
 
-bool hang_watchdog_start(HangReportCollectFn collector)
+bool hang_watchdog_start(HWND watch_window, HangReportCollectFn collector)
 {
 	if (g_thread)
 		return true;
 
+	g_window = watch_window;
 	g_collector = collector;
 	InterlockedExchange64(&g_beat, 0);
 	InterlockedExchange(&g_reported, 0);

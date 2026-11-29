@@ -24,7 +24,30 @@ typedef enum
 typedef struct
 {
 	MouseButton button;
+
+	// Milliseconds since boot, from GetTickCount64.
+	//
+	// Kept in milliseconds on purpose: every timer, log line and display in the
+	// program is built on it, and the deferral machinery feeds these values back
+	// into SetTimer. Nothing that has to be *precise* should read this one - see
+	// gap_us below.
 	uint64_t timestamp;
+
+	// Microseconds since the previous event of this same button, from
+	// QueryPerformanceCounter. 0 when there is no previous event (the first press
+	// after start-up, or the first after the hook was reinstalled).
+	//
+	// This exists because GetTickCount64 advances in steps of about 15.6 ms, so
+	// every duration measured with it is 0 / 15.6 / 31.2 ... A 50 ms threshold
+	// and a 60 ms threshold therefore block exactly the same set of gaps: the
+	// three presets behave as two. The decision needs the real interval, and this
+	// is the only place that measures one.
+	//
+	// Deliberately not a second timestamp: keeping the two clocks apart (one for
+	// intervals, one for timers) is what keeps a unit mix-up from becoming a
+	// stuck button.
+	uint32_t gap_us;
+
 	bool is_down;
 	long x;
 	long y;

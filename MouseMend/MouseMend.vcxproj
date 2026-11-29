@@ -88,6 +88,17 @@
     <IntDir>$(ProjectDir)bin\x64\Release\obj\</IntDir>
     <TargetName>MouseMend-x64</TargetName>
   </PropertyGroup>
+  <!-- Target Windows 7 SP1, because that is what people actually run this on.
+       Without this the SDK's default (newer) lets a Win8+ API compile silently and
+       then fail only on the user's machine, which is exactly how a "Windows 10/11
+       only" program is born by accident. With it, using a newer API is a compile
+       error. Verified after the fact with dumpbin: subsystem version 6.00, and 216
+       imported functions with none from Win8 or later. -->
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>_WIN32_WINNT=0x0601;WINVER=0x0601;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
@@ -163,6 +174,7 @@
     <ClCompile Include="src\core\settings.c" />
     <ClCompile Include="src\core\signal_ring.c" />
     <ClCompile Include="src\core\learning.c" />
+    <ClCompile Include="src\core\profile_store.c" />
     <ClCompile Include="src\core\command_classify.c" />
     <ClCompile Include="src\core\app_capabilities.c" />
     <ClCompile Include="src\core\learning_service.c" />

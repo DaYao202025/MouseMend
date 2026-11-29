@@ -33,6 +33,7 @@
 #include "src/core/block_log.h"
 #include "src/core/hook_watchdog.h"
 #include "src/core/learning_service.h"
+#include "src/core/profile_store.h"
 #include "src/core/context_filter.h"
 #include "src/core/context_service.h"
 #include "src/core/context_store.h"
@@ -70,7 +71,7 @@ typedef struct
 	Logger logger;
 
 	// Message sent by a second instance to bring up the menu
-	UINT show_menu_msg;
+	UINT show_window_msg;
 	bool deferred_timer_armed;
 
 	// UI preferences (language lives in the language module)
@@ -113,6 +114,12 @@ typedef struct
 	// Opt-in self-learning: the hook only writes the ring; a background thread
 	// reads it and publishes a suggestion snapshot for the tray menu.
 	SignalRing signals;
+
+	// Persistence of the histograms above: a tick counter (the state timer runs
+	// every 200 ms) and when the last successful save happened, so the check-up
+	// window can say how stale the saved data is.
+	uint32_t profile_save_ticks;
+	uint64_t profile_saved_at;
 	LearningService learning;
 	ContextFilter context_filter;
 	ContextService context_service;
@@ -144,6 +151,12 @@ typedef struct
 	// and its SetForegroundWindow would fight the window that does not exist yet.
 	bool open_checkup_on_start;
 
+	// Whether this process was started by the Run entry rather than by the user.
+	// Only an autostart launch may honour "do not open the window at start-up":
+	// someone who double-clicks the exe expects a window, and getting none reads
+	// as a broken program rather than as a preference.
+	bool launched_by_autostart;
+
 	// Time of the last left click on the tray icon, so a second click within the
 	// system double click time opens the window and a single click does nothing.
 	uint64_t tray_last_select_tick;
@@ -172,6 +185,12 @@ static AppState g_app = {0};
 #define WATCHDOG_RECOVER_COOLDOWN_MS 30000
 #define STATE_INTERVAL_MS 200
 
+// How often the learning histograms are written, in state ticks: 3000 x 200 ms
+// is ten minutes. Shorter would rewrite 28 KB for every few clicks; longer starts
+// to matter when a session ends in a crash, which is the case persistence exists
+// for.
+#define PROFILE_SAVE_INTERVAL_TICKS 3000u
+
 // Maximum history entries written per state tick (each one is an open/write/close)
 #define BLOCK_LOG_DRAIN_PER_TICK 16
 // Tooltip lines are formatted into full width buffers first, then combined; the
@@ -196,6 +215,7 @@ static void ToggleHybridHeuristic(void);
 static void ToggleNotifyBlocks(void);
 static void NotifyBlockedClick(void);
 static void ToggleAutostart(void);
+static void ToggleOpenOnStart(void);
 static void ApplyPreset(const PresetConfig *preset, bool save);
 static void RestoreDefaults(void);
 static void SetButtonThreshold(MouseButton button, int threshold_ms);
@@ -305,36 +325,56 @@ static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_
 	bool blocked = debounce_process_event_ex_suppressed(&app->debounce, event, &decision, suppress);
 
 	// Opt-in learning: one Interlocked increment, no lock, no allocation, no API
-	// call. elapsed_ms is the exact quantity the threshold compared, so the
+	// call. The value is the exact quantity the threshold compared, so the
 	// learned distribution cannot drift away from the decision it explains.
 	//
-	// Only a press that was actually blocked is sampled.
+	// EVERY fast press is sampled, not only the rejected ones.
 	//
-	// Sampling every fast press inside a fixed window fixed one problem (the
-	// histogram used to describe the threshold instead of the switch) and created
-	// a worse one: a normal 55 ms double click under a 50 ms threshold passes,
-	// still gets sampled, and pulls the advice up to 56 - adopting it would then
-	// start swallowing those very clicks. "It worked until I turned on
-	// self-learning" is the worst possible outcome for this feature.
+	// The old rule ("only a blocked press is evidence") is the reason the advice
+	// could only ever argue downwards: the sample set was "everything the
+	// threshold rejected", which by construction says nothing about whether the
+	// threshold is too high. It also starved itself - raise the threshold until
+	// nothing is rejected, and the histogram stops filling up, which looks like
+	// "nothing to learn" and is really "no data".
 	//
-	// A blocked press is the only evidence that matters: the user lost a click,
-	// and the advice answers "how much higher would have absorbed it". A press
-	// that passed produced no complaint, so there is nothing to learn from it.
-	// The window is still fixed at 64 ms, so the distribution never depends on
-	// the current threshold.
+	// The objection that made this rule look necessary - a legal 55 ms double
+	// click dragging the advice up until it swallows that click - is answered by
+	// classifying the sample instead of filtering it: decision.previous_was_chatter
+	// says which population this press belongs to, and the advice keeps the two
+	// apart (see signal_ring.h). Filtering threw away the only evidence that can
+	// put an upper bound on the threshold.
 	//
 	// A zero gap is a real sample, not a missing one: GetTickCount64 advances in
 	// roughly 15.6 ms steps, so a 5 ms chatter almost always lands in the same
 	// tick as the release before it. Dropping those samples threw away the most
 	// certain chatter there is. Only the very first press has no gap at all, and
 	// that one is excluded by first_event rather than by the value.
-	if (app->prefs.learning_enabled && blocked && event->is_down && !event->is_injected &&
+	if (app->prefs.learning_enabled && event->is_down && !event->is_injected &&
 		decision.reason != DEBOUNCE_REASON_IGNORE_INJECTED &&
 		decision.reason != DEBOUNCE_REASON_IGNORE_UNMONITORED &&
-		!decision.first_event &&
-		decision.elapsed_ms <= (uint64_t)SIGNAL_RING_SAMPLE_MAX_MS)
+		!decision.first_event)
 	{
-		signal_ring_note_interval(&app->signals, event->button, decision.elapsed_ms);
+		// Follow the same clock the decision used (DEBOUNCE_USE_MICROSECOND_INTERVALS):
+		// a histogram of intervals that the verdict did not compare against would
+		// describe a different process.
+#if DEBOUNCE_USE_MICROSECOND_INTERVALS
+		uint64_t sampled_ms = (decision.elapsed_us + 500u) / 1000u;
+#else
+		uint64_t sampled_ms = decision.elapsed_ms;
+#endif
+
+		if (sampled_ms <= (uint64_t)SIGNAL_RING_SAMPLE_MAX_MS)
+		{
+			SignalClass classification = decision.previous_was_chatter ? SIGNAL_CLASS_CHATTER
+																	   : SIGNAL_CLASS_CLICK;
+
+			// The outcome is recorded as well as the class: the class says what
+			// the switch was doing, the outcome says what the filter did about
+			// it, and the shadow evaluation needs the second one to answer
+			// "how many of these would change" without guessing.
+			signal_ring_note_interval(&app->signals, event->button, sampled_ms, classification,
+									  blocked);
+		}
 	}
 
 	// Trace build only: what arrived, what was decided, and what Windows thinks
@@ -449,7 +489,21 @@ static bool NotificationsSuppressed(void)
 	if (FAILED(SHQueryUserNotificationState(&state)))
 		return false;
 
-	return state != QUNS_ACCEPTS_NOTIFICATIONS && state != QUNS_APP;
+	if (state == QUNS_ACCEPTS_NOTIFICATIONS)
+		return false;
+
+	// QUNS_APP means "a Store app owns the foreground" (Windows 8+). The constant
+	// is missing from a Windows 7 target - the program is compiled for 7, see the
+	// project's preprocessor definitions - but the API still reports the value at
+	// runtime on 8 and later, so it is spelled numerically instead of dropped.
+	//
+	// Dropping it would not crash; it would quietly start suppressing balloons in
+	// Store apps, which nobody asked for and nobody would connect to this change.
+	// The enum has been append-only since Vista, so 7 is and stays QUNS_APP.
+	if ((UINT)state == 7u)
+		return false;
+
+	return true;
 }
 
 // Blocked counts of the buttons that can produce a balloon.
@@ -775,7 +829,12 @@ static void NotifyPreviousCrash(void)
 	}
 	else if (!support_bundle_find_newest(SUPPORT_PREFIX_CRASH, path, ARRAYSIZE(path)))
 	{
-		return;
+		// The bundle could not be written and the dump was kept next to the log
+		// instead. That is the crash where a report matters most, so it still has
+		// to be announced - the search above only matches "<prefix>-*.zip" and
+		// would never see it.
+		if (!support_bundle_find_newest_dump(path, ARRAYSIZE(path)))
+			return;
 	}
 
 	wchar_t notified[SUPPORT_PATH_CHARS];
@@ -842,6 +901,10 @@ static bool InitializeApp(void)
 	g_app.prefs.intro_shown = false;
 	g_app.prefs.notify_blocks = false;
 
+	// Visible by default: a program that installs itself to start with Windows
+	// and then shows nothing at logon reads as broken, not as discreet
+	g_app.prefs.open_window_on_start = true;
+
 	if (!settings_load(&g_app.debounce, &g_app.prefs))
 	{
 		// First run (or a fresh profile): enable every button so that the
@@ -870,6 +933,15 @@ static bool InitializeApp(void)
 		g_app.log_queue_ready = true;
 
 	signal_ring_init(&g_app.signals);
+
+	// Only when the user asked for learning: turning the switch off means "stop
+	// collecting evidence about my mouse", and loading yesterday's counts to then
+	// ignore them would be a strange way to honour that. The file is left alone
+	// either way - it is the user's data, and it is the only record of a switch
+	// that is failing.
+	if (g_app.prefs.learning_enabled)
+		profile_store_load(&g_app.signals);
+
 	context_filter_init(&g_app.context_filter);
 	status_notice_init(&g_app.notice);
 	context_store_load(&g_app.context_filter.policy);
@@ -915,7 +987,10 @@ static bool InitializeApp(void)
 	// excluded" until the user adds a rule. It never blocks the hook thread.
 	context_service_start(&g_app.context_service, &g_app.context_filter);
 
-	if (!hang_watchdog_start(CollectSupportReport))
+	// The window is what distinguishes "the machine slept" from "we are wedged":
+	// a live UI thread answers WM_NULL, a sleeping machine answers nothing for
+	// hours (issue #4).
+	if (!hang_watchdog_start(g_app.hWnd, CollectSupportReport))
 	{
 #ifndef NDEBUG
 		LOG_ERROR(&g_app.logger, "Hang watchdog could not be started");
@@ -951,7 +1026,11 @@ static bool InitializeApp(void)
 	// look like a dead one. It is only *requested* here - see ShowStartupWindow,
 	// which runs once the message loop can dispatch, because a dialog created
 	// from inside WM_CREATE is shown before its owner has finished being created.
-	g_app.open_checkup_on_start = true;
+	// Honour "do not open the window at start-up" only for a logon launch. The
+	// setting is about being discreet when Windows starts the program, not about
+	// hiding the window from someone who just ran it.
+	g_app.open_checkup_on_start = preferences_open_window(&g_app.prefs,
+														 g_app.launched_by_autostart);
 
 	// The old first-run text is no longer shown, but the flag is still kept so an
 	// existing profile stays meaningful. It is marked dirty instead of written
@@ -1059,6 +1138,13 @@ static void ShutdownApp(void)
 	LOG_INFO(&g_app.logger, "Shutting down application...");
 #endif
 
+	// First, before any window goes away: the watchdog judges "is the UI thread
+	// alive" by asking our window, and a destroyed window cannot answer. Left
+	// running through teardown, one poll in the right millisecond writes a hang
+	// bundle for a process that is exiting normally - and the next start tells the
+	// user "the program stopped responding last time".
+	hang_watchdog_stop();
+
 	// Stop the deferred-release timer
 	if (g_app.deferred_timer_armed && g_app.hWnd)
 	{
@@ -1117,6 +1203,12 @@ static void ShutdownApp(void)
 
 	// Release menu resources
 	context_menu_destroy(&g_app.context_menu);
+
+	// Last save of the session, before anything it depends on is torn down. The
+	// periodic save in the state timer covers a crash; this covers the ordinary
+	// case, where the user closes the window instead of the process dying.
+	if (g_app.prefs.learning_enabled)
+		profile_store_save(&g_app.signals);
 
 	// Cleanup modules
 	if (g_app.log_queue_ready)
@@ -1736,6 +1828,34 @@ static void ToggleAutostart(void)
 #endif
 }
 
+// Whether the window appears at logon. Turning autostart off leaves this setting
+// alone on purpose: users toggle things back on, and finding their choice reset
+// is the kind of small betrayal that makes a program feel unpredictable.
+static void ToggleOpenOnStart(void)
+{
+	g_app.prefs.open_window_on_start = !g_app.prefs.open_window_on_start;
+
+	// The Run entry is what carries the --autostart flag, so it has to be current
+	// the moment the preference changes. Without this rewrite the flag would only
+	// appear when autostart is toggled, and a user who unchecked this box on a
+	// build whose entry predates the flag would keep getting the window - the
+	// setting would look broken. Rewriting the same value is harmless.
+	if (autostart_is_enabled())
+	{
+		LONG result = autostart_set_enabled(true);
+
+		if (result != ERROR_SUCCESS)
+			ShowErrorMessageBox(lang_str(STR_ERR_AUTOSTART_FMT), (unsigned long)result);
+	}
+
+	SaveSettings();
+
+#ifndef NDEBUG
+	LOG_INFO(&g_app.logger, "Open window at start-up %s",
+			 g_app.prefs.open_window_on_start ? "enabled" : "disabled");
+#endif
+}
+
 // Apply preset configuration
 // Parameters:
 //   preset - Preset to apply
@@ -1780,6 +1900,11 @@ static void RestoreDefaults(void)
 	context_filter_set_pause(&g_app.context_filter, 0, 0);
 	learning_service_stop(&g_app.learning);
 	signal_ring_init(&g_app.signals);
+
+	// "Restore defaults" has to mean forget, now that the samples outlive the
+	// process: clearing memory alone would leave the old file to be reloaded on
+	// the next launch, and the button would look like it did nothing.
+	profile_store_forget();
 
 	g_app.notify_requested = false;
 	g_app.notify_last_tick = 0;
@@ -1942,6 +2067,12 @@ static bool HandleMenuCommand(AppState *app, HWND hWnd, UINT menu_id)
 	if (menu_id == IDM_TOGGLE_AUTOSTART)
 	{
 		ToggleAutostart();
+		return true;
+	}
+
+	if (menu_id == IDM_TOGGLE_OPEN_ON_START)
+	{
+		ToggleOpenOnStart();
 		return true;
 	}
 	if (menu_id == IDM_TOGGLE_NOTIFY)
@@ -2221,7 +2352,12 @@ static bool HandleLearningCommand(AppState *app, UINT menu_id)
 
 		if (enable)
 		{
+			// Start from the saved evidence, not from zero: with the profile on
+			// disk, "turn it on" means "resume", and clearing here would make the
+			// next save overwrite a week of samples with zeros.
 			signal_ring_init(&app->signals);
+			profile_store_load(&app->signals);
+
 			if (!learning_service_start(&app->learning, &app->signals, LearningThresholdFor, app))
 			{
 				app_controller_set_learning(&app->controller, false);
@@ -2305,11 +2441,12 @@ static bool HandleLearningCommand(AppState *app, UINT menu_id)
 		// make the same advice reappear on the next gesture, so the menu would
 		// look like the click did nothing.
 		//
-		// The ring goes first: the worker recomputes whenever the sample total
-		// changes, so clearing the cached advice first would let it republish the
-		// same advice from the still-full ring for one 100 ms tick - the "it came
-		// back right after I adopted it" the user would see.
-		signal_ring_init(&app->signals);
+		// The ring is NOT cleared any more. It used to be, back when the only way
+		// to stop the same advice from reappearing was to delete the samples that
+		// produced it. The "never lower, must exceed the current threshold" rule
+		// now does that on its own: the same samples against the adopted value
+		// produce nothing. Clearing would only throw away the evidence - and, since
+		// the samples persist, it would persist the loss too.
 		learning_service_reset(&app->learning);
 		SaveSettings();
 
@@ -2407,6 +2544,26 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			// slider does not turn into hundreds of registry writes
 			if (g_app.debounce_ready)
 				app_controller_tick(&g_app.controller, GetTickCount64());
+
+			// Persist the learning histograms now and then, not on every tick: the
+			// file is 28 KB and the point is to survive a crash, not a click. Ten
+			// minutes is short enough that a lost session costs little and long
+			// enough that a week of normal use writes a few hundred times.
+			//
+			// Only while learning is on: an off switch must stop the collection,
+			// not just the advice.
+			if (g_app.prefs.learning_enabled)
+			{
+				g_app.profile_save_ticks++;
+
+				if (g_app.profile_save_ticks >= PROFILE_SAVE_INTERVAL_TICKS)
+				{
+					g_app.profile_save_ticks = 0;
+
+					if (profile_store_save(&g_app.signals))
+						g_app.profile_saved_at = GetTickCount64();
+				}
+			}
 
 			// Work deferred out of the hook callback: both items below would have
 			// blocked it (disk IO, cross-process shell call)
@@ -2545,12 +2702,25 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		return 0;
 
 	default:
-		// A second instance asks us to show the menu at the current cursor position
-		if (g_app.show_menu_msg && uMsg == g_app.show_menu_msg)
+		// A second instance was started and found us already running. It asks for
+		// the window, not for the tray menu.
+		//
+		// It used to ask for the menu, which was drawn at the cursor - and the
+		// cursor is on the executable the user just double-clicked. The result was
+		// a menu floating in the middle of Explorer, attached to nothing: reported
+		// as "a tray icon appears at the exe". A second launch means "show me the
+		// program", which is the main window.
+		if (g_app.show_window_msg && uMsg == g_app.show_window_msg)
 		{
-			POINT cursor;
-			GetCursorPos(&cursor);
-			ShowContextMenu(hWnd, cursor.x, cursor.y);
+			OpenCheckupWindow();
+
+			// Windows may refuse the foreground change (the user did not click in
+			// our window). The taskbar button still flashes, so the request is not
+			// lost - and the window is at least un-minimised, which is the part
+			// that matters after a double click.
+			if (g_app.settings.hwnd)
+				SetForegroundWindow(g_app.settings.hwnd);
+
 			return 0;
 		}
 
@@ -2588,7 +2758,8 @@ static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 
 	context_menu_show(&g_app.context_menu, hWnd, x, y, &g_app.debounce, &g_app.prefs,
 					  IsHookActive(), &advice, &policy,
-					  context_filter_is_paused(&g_app.context_filter, GetTickCount64()));
+					  context_filter_is_paused(&g_app.context_filter, GetTickCount64()),
+					  autostart_is_enabled());
 
 	// The blocked counter may have been reset from the menu; refresh the hover
 	// text while we are already on the UI thread.
@@ -2679,6 +2850,10 @@ int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 	// turns on compiles to nothing unless MOUSEMEND_TRACE was defined.
 	bool trace_requested = CommandLineHasSwitch(lpCmdLine, L"--trace");
 
+	// Written by the Run entry (autostart.c), never typed by a user. It is what
+	// lets "do not open the window at start-up" apply to logon only.
+	g_app.launched_by_autostart = CommandLineHasSwitch(lpCmdLine, L"--autostart");
+
 	// A dump is the only way to turn a user's "it closed itself" into a stack.
 	// Installed before anything can fail, and it changes nothing the user sees.
 	// The collector is registered first, so even a crash during start-up produces
@@ -2695,7 +2870,7 @@ int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 	InitCommonControlsEx(&controls);
 
 	// Registered message used by a second instance to open the menu
-	g_app.show_menu_msg = RegisterWindowMessageW(APP_SHOW_MENU_MSG_NAME);
+	g_app.show_window_msg = RegisterWindowMessageW(APP_SHOW_WINDOW_MSG_NAME);
 
 	// Limit to one instance
 	g_app.mutex = CreateMutexW(NULL, TRUE, MUTEX_GUID);
@@ -2709,11 +2884,13 @@ int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 	DWORD mutex_error = GetLastError();
 	if (mutex_error == ERROR_ALREADY_EXISTS || mutex_error == ERROR_ACCESS_DENIED)
 	{
-		// Ask the running instance to show its menu instead of only complaining
+		// Ask the running instance to come to the front. Nothing is created here:
+		// this process is about to exit, and anything it creates (a window, a tray
+		// icon) would disappear again a moment later, which reads as a glitch.
 		HWND existing_window = FindWindowW(WINDOW_CLASS_NAME, NULL);
 
-		if (existing_window && g_app.show_menu_msg)
-			PostMessageW(existing_window, g_app.show_menu_msg, 0, 0);
+		if (existing_window && g_app.show_window_msg)
+			PostMessageW(existing_window, g_app.show_window_msg, 0, 0);
 		else
 			ShowErrorMessageBox(lang_str(STR_ERR_ALREADY_RUNNING));
 

@@ -297,6 +297,30 @@ bool debounce_process_event(DebounceManager *manager, const MouseEvent *event)
 	return debounce_process_event_ex(manager, event, NULL);
 }
 
+// Whether this event came soon enough after the previous one to be chatter.
+//
+// The threshold is a millisecond number, but the interval must be resolved finer
+// than the timestamp it was historically measured with: GetTickCount64 advances
+// in ~15.6 ms steps, so a 50 ms threshold and a 60 ms threshold block exactly the
+// same gaps, and the three presets behave as two. The hook measures the real
+// interval with QueryPerformanceCounter (gap_us); 0 means it had no previous
+// event to compare against, which is where the millisecond difference still
+// applies.
+static bool interval_within_threshold(const ButtonDebounceData *data, const MouseEvent *event,
+									  uint64_t elapsed_ms)
+{
+#if DEBOUNCE_USE_MICROSECOND_INTERVALS
+	if (event->gap_us != 0)
+		return (uint64_t)event->gap_us <= (uint64_t)data->thresholdMs * 1000u;
+#else
+	// Unused in this build; the parameter stays so both branches compile with
+	// the same signature and switching one line does not move the call sites.
+	(void)event;
+#endif
+
+	return elapsed_ms <= (uint64_t)data->thresholdMs;
+}
+
 // Process a mouse event and explain the decision.
 // suppress_block means "the current foreground program is excluded, or the
 // user paused filtering": every rejection is turned into a full PASS, while
@@ -345,10 +369,34 @@ bool debounce_process_event_ex_suppressed(DebounceManager *manager, const MouseE
 								   ? 0
 								   : elapsed_since(event->timestamp, data->previousTime);
 
+		// The same interval at the resolution the decision actually used. The
+		// millisecond value stays because every display and log is built on it,
+		// and because the histogram wants to know what the *decision* compared -
+		// with 15.6 ms steps, a histogram of elapsed_ms has four usable buckets.
+		//
+		// In millisecond mode this mirrors elapsed_ms rather than reporting the
+		// hook's finer number: a second value that disagrees with the one the
+		// verdict used is exactly how a log ends up explaining the wrong decision.
+#if DEBOUNCE_USE_MICROSECOND_INTERVALS
+		decision->elapsed_us = event->gap_us != 0 ? (uint64_t)event->gap_us
+												  : decision->elapsed_ms * 1000u;
+#else
+		decision->elapsed_us = decision->elapsed_ms * 1000u;
+#endif
+
 		// A release belongs to the press before it, so it reports that press's
 		// rhythm. A press overwrites this below once its own gap is known.
 		decision->press_gap_ms = data->pressGapMs;
 		decision->has_press_gap = data->hasPressGap;
+
+		// Which population this event belongs to, decided by the press before it
+		// and never by the threshold: a press that lasted less than one clock
+		// step was not a hand, so what follows it is chatter - even when the
+		// threshold was too loose to reject it. Without a dwell yet (the first
+		// press of a session) it is counted as a click, the conservative side:
+		// chatter evidence should have to be earned.
+		decision->previous_was_chatter = data->hasDwell &&
+										 data->lastDwellMs < DEBOUNCE_BOUNCE_DWELL_MS;
 	}
 
 	// Ignore our own injected events and buttons that are not monitored
@@ -388,7 +436,7 @@ bool debounce_process_event_ex_suppressed(DebounceManager *manager, const MouseE
 		if (!suppress_block && data->wheelDirection != 0 && data->wheelDirection != direction_sign)
 		{
 			uint64_t elapsed_time = elapsed_since(event->timestamp, data->previousTime);
-			if (elapsed_time <= (uint64_t)data->thresholdMs)
+			if (interval_within_threshold(data, event, elapsed_time))
 			{
 				data->blocks++;
 				should_block = true;
@@ -423,10 +471,41 @@ bool debounce_process_event_ex_suppressed(DebounceManager *manager, const MouseE
 		else
 		{
 			// Check if this press is a bounce right after the previous one.
-			if (!suppress_block && !data->isBlocked)
+			//
+			// Two conditions, and the second one is what makes the rule usable:
+			// the gap alone cannot separate a bounce from a fast double click,
+			// because both follow the previous event by a few milliseconds.
+			//
+			//   * the system is still holding this button - this DOWN has no
+			//     release between it and the previous one, so it is a second
+			//     contact of the same physical press, and it must be swallowed
+			//     whatever the previous dwell was. Without this branch a worn
+			//     switch's down-down would be delivered and leave the button
+			//     stuck down.
+			//   * otherwise the press before this one has to have been a bounce
+			//     itself: a hand cannot press and release inside 12 ms, so a
+			//     previous dwell that short is the signature of chatter. A
+			//     previous dwell of 60 ms means a human clicked, and the press
+			//     that follows quickly is a deliberate double click.
+			// Every press is judged, including one that arrives while a blocked
+			// press is still waiting for its release.
+			//
+			// It used to be gated on `!data->isBlocked`, and that gate was a hole
+			// exactly where the filter matters most: a worn switch emits
+			// down, down, up, up, so the second down lands while the first is still
+			// marked blocked - and it was delivered with no test at all. The
+			// filter then did nothing during the very burst it exists for.
+			//
+			// isBlocked now only pairs a press with the release that follows it.
+			if (!suppress_block)
 			{
 				uint64_t elapsed_time = elapsed_since(event->timestamp, data->previousTime);
-				if (elapsed_time <= (uint64_t)data->thresholdMs)
+				bool second_contact = data->system_down;
+				bool previous_was_a_click = data->hasDwell &&
+											data->lastDwellMs >= DEBOUNCE_BOUNCE_DWELL_MS;
+
+				if (interval_within_threshold(data, event, elapsed_time) &&
+					(second_contact || !previous_was_a_click))
 				{
 					data->isBlocked = true;
 					data->blockedTime = event->timestamp;
@@ -474,6 +553,19 @@ bool debounce_process_event_ex_suppressed(DebounceManager *manager, const MouseE
 	{
 		// Button up event
 		//
+		// How long the press being released was held. Recorded only for a press
+		// that was delivered: a rejected press never reached the system, so its
+		// duration says nothing about how long a hand held the button, and the
+		// next decision must not be made on it.
+		//
+		// A release with no press behind it (a driver replaying an UP, a session
+		// that started mid-click) is skipped rather than measured against zero.
+		if (!data->isBlocked && data->downTime != 0)
+		{
+			data->lastDwellMs = elapsed_since(event->timestamp, data->downTime);
+			data->hasDwell = true;
+		}
+
 		// A blocked press expects its release right behind it. If that release
 		// never arrived, the flag is stale: trusting the pairing here would
 		// swallow a genuine release and leave the button stuck inside the
@@ -529,10 +621,10 @@ bool debounce_process_event_ex_suppressed(DebounceManager *manager, const MouseE
 			manager->releaseDelayMs > 0 && event->timestamp < data->deferArmedUntil)
 		{
 			uint64_t hold_time = elapsed_since(event->timestamp, data->downTime);
-			long dx = event->x - data->downPoint.x;
-			long dy = event->y - data->downPoint.y;
-			long dist_sq = dx * dx + dy * dy;
-			long drag_distance = (long)manager->dragDistancePx;
+			int64_t dx = (int64_t)event->x - (int64_t)data->downPoint.x;
+			int64_t dy = (int64_t)event->y - (int64_t)data->downPoint.y;
+			int64_t dist_sq = dx * dx + dy * dy;
+			int64_t drag_distance = (int64_t)manager->dragDistancePx;
 
 			if (hold_time > (uint64_t)manager->dragHoldTimeMs && dist_sq > drag_distance * drag_distance)
 			{

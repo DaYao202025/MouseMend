@@ -353,7 +353,7 @@ static bool AddLearningSubmenu(HMENU parent, const DebounceManager *debounce,
 bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 						 const Preferences *prefs, bool hook_active,
 						 const LearningAdvice *advice, const ContextPolicy *policy,
-						 bool paused)
+						 bool paused, bool autostart_enabled)
 {
 	if (!manager || !debounce || !prefs)
 		return false;
@@ -593,10 +593,38 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 
 	// Moved down from the first level so the three mode submenus could take
 	// its place; it is still one click away.
+	//
+	// It is a submenu now because it has a second decision attached to it, and a
+	// second decision only exists when the first one is on: "start with Windows"
+	// decides *whether* the program runs at logon, "open the window at start-up"
+	// decides whether it announces itself when it does. Offering the second one
+	// while the first is off would be offering to set something that never
+	// happens.
 	UINT autostart_flags = MF_BYPOSITION | MF_STRING;
-	if (autostart_is_enabled())
-		autostart_flags |= MF_CHECKED;
-	InsertMenuW(hAdvanced, -1, autostart_flags, IDM_TOGGLE_AUTOSTART, lang_str(STR_AUTOSTART));
+
+	// The arrow only appears while the parent is on: the child has no meaning
+	// until the program actually starts with Windows, and a menu that offers a
+	// submenu for a feature that is switched off is a menu that lies about what
+	// is configurable.
+	HMENU hAutostart = autostart_enabled ? CreatePopupMenu() : NULL;
+
+	if (hAutostart)
+	{
+		UINT open_flags = MF_BYPOSITION | MF_STRING;
+		if (prefs && prefs->open_window_on_start)
+			open_flags |= MF_CHECKED;
+
+		AppendMenuW(hAutostart, open_flags, IDM_TOGGLE_OPEN_ON_START, lang_str(STR_OPEN_ON_START));
+
+		autostart_flags |= MF_CHECKED | MF_POPUP;
+		InsertMenuW(hAdvanced, -1, autostart_flags, (UINT_PTR)hAutostart, lang_str(STR_AUTOSTART));
+	}
+	else
+	{
+		// Off, or the popup could not be created: keep the toggle reachable
+		// rather than dropping a setting the user may need to turn on
+		InsertMenuW(hAdvanced, -1, autostart_flags, IDM_TOGGLE_AUTOSTART, lang_str(STR_AUTOSTART));
+	}
 
 	InsertMenuW(hAdvanced, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
@@ -650,12 +678,14 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 // Show context menu at specified position
 bool context_menu_show(ContextMenuManager *manager, HWND hwnd, int x, int y,
 					   DebounceManager *debounce, const Preferences *prefs, bool hook_active,
-					   const LearningAdvice *advice, const ContextPolicy *policy, bool paused)
+					   const LearningAdvice *advice, const ContextPolicy *policy, bool paused,
+					   bool autostart_enabled)
 {
 	if (!manager || !hwnd)
 		return false;
 
-	if (!context_menu_create(manager, debounce, prefs, hook_active, advice, policy, paused))
+	if (!context_menu_create(manager, debounce, prefs, hook_active, advice, policy, paused,
+							 autostart_enabled))
 		return false;
 
 	SetForegroundWindow(hwnd);

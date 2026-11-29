@@ -1,5 +1,111 @@
 # Changelog / 更新记录
 
+## 2.5.2 — 2026-11-29
+
+> 一轮完整审计（自查 + 第三方盲审）之后修的四条，加上版本说明的行数规矩。
+
+### 修复 / Fixed
+
+- **连续两次按下会漏拦**：判定的门控写成了"上一次按下还没配对松手就整段跳过"。磨损微动的
+  真实波形正是 `down, down, up, up`，第二次按下因此逃过全部阈值判定——**过滤器在它最该
+  生效的那阵爆发里失效**。现在每个按下都要过阈值，`isBlocked` 只负责配对松手。
+  Two presses in a row could slip past the filter: the second down arrived while the
+  first was still waiting for its release, and skipped every test. Every press is
+  judged now.
+- **崩溃转储放了却没告知**：诊断包写不出来时，转储被挪到日志目录（`crash_*.dmp`），
+  但下次启动只在找 `MouseMend-crash-*.zip`，于是**最需要报告的那次崩溃，用户永远不知道
+  它存在**。现在也会找到那份转储并提示。
+  A dump kept next to the log when the bundle could not be written was never announced;
+  the next start looked only for `*.zip`.
+- **落盘不因切换开关或采纳建议而清零**：开关、采纳、恢复默认三条路径原本都会清空直方图，
+  加了持久化之后，下一次存盘就把一周的样本写成零。现在"开"是续上、采纳保留证据、
+  恢复默认才真的删盘。
+  Self-learning no longer forgets when the switch is toggled or a suggestion adopted.
+
+### 其它 / Other
+
+- 读学习档案失败（杀毒软件占用）不再被当成"文件损坏"改名 `.bak`；只有 magic/长度/CRC
+  不符才改名。
+- 拖动距离用 64 位计算（32 位构建原先可能溢出）。
+- 退出时先停挂起看门狗，避免给正常退出写一份假死锁报告。
+- **版本说明加了行数上限**：大版本 ≤ 5 行、小版本 ≤ 3 行，由单测守着。
+
+## 2.5.1 — 2026-11-29
+
+> 修 issue #4（Win7 睡眠唤醒后退出）、学习模式的算法重做、自启子菜单、单实例唤回。
+
+### 修复 / Fixed
+
+- **Win7 上睡眠唤醒后程序直接退出**（issue #4，2.4/2.4.2/2.5.0 都中，2.1.2 没有）。
+  卡死看门狗用 `GetTickCount64` 量心跳，而这个时钟**把睡眠时间也算进去**：合盖两小时
+  再唤醒，心跳差值就是 7200 秒，远超 10 秒门槛，于是它认定"进程卡死两小时"，去写
+  内存转储——Win7 的 `dbghelp.dll` 在写转储时自己访问冲突，把整个进程带走。用户看到的
+  "报错、退出"，其实是**诊断功能自己崩了**；报告里剩下的那个异常是 dbghelp 的，
+  真正的第一现场被吃掉了。
+  现在三道闸，任一道都能挡住：① 窗口能应答 `WM_NULL` 就不算卡死（睡眠唤醒后 UI 线程
+  是活的）；② 差值超过门槛 10 倍直接视为"时间跳变"（睡眠 / 手动改表 / 夏令时），
+  重置基线不写包；③ `MiniDumpWriteDump` 外面包 `__try`，转储失败只丢转储，不再丢进程。
+  A sleeping laptop used to look exactly like a wedged process: the heartbeat clock
+  counts time spent asleep, so two hours of sleep read as two hours of hang, and the
+  dump written for it crashed the process on Windows 7. Three guards now separate
+  "asleep" from "stuck", and a failing dump can no longer take the program with it.
+- **自学习现在记得住**：以前重启就清零，"学了一周"其实只是"这次开机学了多久"。现在把
+  两张直方图存到 `%LOCALAPPDATA%\MouseMend\profile.dat`（约 28 KB，退出时和每十分钟各写
+  一次），下次启动直接接着用。写盘是"先写临时文件再改名"，断电或崩溃最多丢掉上一次之后
+  的样本，不会把已有数据写坏；文件损坏时**改名成 `.bak` 留着**，绝不静默删除——那是你的
+  鼠标出问题的唯一证据。**学习开关关闭时不读不写**，关掉就是真的不收集。
+  Self-learning survives a restart: the two histograms are saved to
+  `%LOCALAPPDATA%\MouseMend\profile.dat` and picked up again next time. The write
+  is a rename over the old file, a damaged file is kept as `.bak` instead of being
+  deleted, and nothing is collected while the feature is off.
+- **诊断包明说它带着程序名**：报告里每行点击都写着当时前台程序的 exe 文件名（上一版
+  加了这一列，但 README 与包内的 `README.txt` 还写着"不含进程名"）。隐私说明现在与
+  实际内容一致，并解释了为什么带它——没有程序名，作者无法判断这次拦截发生在哪个软件里。
+  The exported bundle now says what it actually contains, including the program name
+  that makes a report useful.
+
+### 新增 / Added
+
+- **开机自启有了下级菜单：「开机时打开主窗体」**（默认勾选）。取消勾选后，Windows 开机
+  启动时只在托盘里待着，不弹窗；**手动双击 exe 仍然会打开窗口**——两者靠注册表启动项里
+  的 `--autostart` 参数区分，不靠猜。子菜单只在「开机自动启动」被勾选时才出现：程序都不
+  随系统启动，"启动时要不要开窗"就没有对象。关掉自启**不会**重置这个选择。
+  Autostart gained a child item: "open the window at start-up" (on by default).
+  Uncheck it and a logon start stays in the tray; double-clicking the exe still
+  opens the window. The child only appears while autostart is on.
+
+### 兼容性 / Compatibility
+
+- **明确支持 Windows 7 SP1 及以上**，并且这件事现在有编译期保障：三个工程都按
+  `_WIN32_WINNT=0x0601` 编译，用了 Win8+ 的 API 是**编译错误**而不是用户机器上的崩溃。
+  打开这个开关当场抓到一处隐藏用法（`QUNS_APP`，Win8 才有的通知状态枚举），已改成数值
+  比较并说明原因。已核实的其余条件：PE 子系统版本 **6.00**（Win7 不加载 6.02+）、
+  只依赖 `kernel32/user32/gdi32/comdlg32/advapi32/shell32/comctl32`、216 个导入函数里
+  没有 Win8 之后的、CRT 静态链接（干净 Win7 无需 UCRT 更新）。README 的平台徽标与
+  「系统要求」同步改成 Windows 7 | 10 | 11。
+  Windows 7 SP1+ is now a stated, enforced target: the projects compile against
+  the Windows 7 headers, so a newer API is a build error rather than a crash on
+  someone else's machine.
+
+### 改动 / Changed
+
+- **自学习的建议改成"只升不降，且不许吃掉双击"**。原来的规则只看被拦下的点击，所以样本
+  天然偏向"阈值太高"，算出来的建议只会往下走；现在每一次物理按下都记，按**上一次按下
+  按了多久**分成两类（几毫秒 = 触点弹跳，几十毫秒以上 = 人按的）。建议值取在两堵墙之间：
+  要盖住 99% 的弹跳，又不得超过你**最快的一次真实点击**的 40%。**两堵墙合拢时就不给
+  建议**——那不是算法失败，是这只鼠标已经没有安全阈值了。
+  它现在不会把 50 ms 改成 25 ms，也不会因为你点了两下快一点就变成一个吞双击的设置。
+  Self-learning now samples every press and keeps chatter and deliberate clicks apart
+  by how long the previous press was held. A suggestion may only raise the threshold,
+  and never past 40% of your fastest real click; when those two limits meet, it says
+  nothing instead of guessing.
+
+### 更正 / Docs
+
+- `context_filter.h` 的"2 秒轮询"改成事实（`CONTEXT_POLL_MS` = 300 ms）；
+  `signal_ring.h` 里"无论拦不拦都采"的注释与代码矛盾，改成"只采被拦的"并写清
+  两种设计为什么来回换过——一条直方图装不下两种分布。
+
 ## 2.5.0 — 2026-11-28
 
 > 另外两项属于内部改善，用户看不到，故不单列：`language.c` 的版本说明表加了

@@ -42,6 +42,12 @@
     <IntDir>$(ProjectDir)bin\$(Platform)\$(Configuration)\obj\</IntDir>
     <TargetName>MouseMendTests</TargetName>
   </PropertyGroup>
+  <!-- Same target as the program: a test may not use an API the program cannot. -->
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>_WIN32_WINNT=0x0601;WINVER=0x0601;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
@@ -76,12 +82,15 @@
     <ClCompile Include="..\src\core\status_notice.c" />
     <ClCompile Include="..\src\core\event_history.c" />
     <ClCompile Include="..\src\utils\support_bundle.c" />
+    <ClCompile Include="..\src\utils\crash_dump.c" />
+    <ClCompile Include="..\src\utils\hang_watchdog.c" />
     <ClCompile Include="..\src\utils\zip_writer.c" />
     <ClCompile Include="..\src\core\block_log.c" />
     <ClCompile Include="..\src\core\event_trace.c" />
     <ClCompile Include="..\src\core\hook_watchdog.c" />
     <ClCompile Include="..\src\core\notify_policy.c" />
     <ClCompile Include="..\src\core\signal_ring.c" />
+    <ClCompile Include="..\src\core\profile_store.c" />
     <ClCompile Include="..\src\core\learning.c" />
     <ClCompile Include="..\src\core\command_classify.c" />
     <ClCompile Include="..\src\core\app_capabilities.c" />

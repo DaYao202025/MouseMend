@@ -1,6 +1,7 @@
 #include "mouse_hook.h"
 #include "../utils/trace_log.h"
 #include <stdint.h>
+#include <string.h>
 #include <windows.h>
 
 // Install / uninstall and the hook callback always run on the same (UI) thread,
@@ -10,6 +11,43 @@ static MouseHookManager *g_manager = NULL;
 // How deep the current thread is inside the callback. Non-zero means an
 // injection from this stack would wait on itself - see mouse_hook_in_callback.
 static volatile LONG g_callback_depth = 0;
+
+// QPC bookkeeping for the per-event interval.
+//
+// The frequency is constant for the life of the process, so it is read once. The
+// per-button stamps live here rather than in the engine because the interval has
+// to be measured before the engine sees the event - and because only the hook
+// knows about the events the engine deliberately ignores.
+static uint64_t g_qpc_frequency = 0;
+static uint64_t g_last_event_us[MOUSE_BUTTON_COUNT];
+
+// Microseconds since an arbitrary base. Monotonic, unaffected by sleep on the
+// platforms this ships for, and cheap enough for the hook: QueryPerformanceCounter
+// is a user-mode read of a shared page, tens of nanoseconds.
+static uint64_t qpc_now_us(void)
+{
+	if (g_qpc_frequency == 0)
+	{
+		LARGE_INTEGER frequency;
+		if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
+			return 0;
+
+		g_qpc_frequency = (uint64_t)frequency.QuadPart;
+	}
+
+	LARGE_INTEGER counter;
+	if (!QueryPerformanceCounter(&counter))
+		return 0;
+
+	// Seconds and remainder separately: counter * 1000000 overflows on a machine
+	// that has been up for a few months (10 MHz * 10^6 s * 10^6 is past 2^64),
+	// while both halves of this form stay small. The frequency is not guaranteed
+	// to be a million multiple, so the remainder has to be scaled, not dropped.
+	uint64_t ticks = (uint64_t)counter.QuadPart;
+	uint64_t seconds = ticks / g_qpc_frequency;
+
+	return seconds * 1000000u + ((ticks % g_qpc_frequency) * 1000000u) / g_qpc_frequency;
+}
 
 // Low-level mouse hook callback
 static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam)
@@ -45,6 +83,33 @@ static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lPara
 				// GetTickCount64 is used instead of MSLLHOOKSTRUCT.time to stay
 				// immune to the 49.7 day wrap-around of the 32-bit tick counter.
 				event.timestamp = GetTickCount64();
+
+				// The interval that the threshold is actually compared against,
+				// measured here because GetTickCount64 above cannot resolve it.
+				// Injected events are skipped on purpose: a replay from our own
+				// Smart Drag timer is not something the user did, and letting it
+				// reset the stamp would hide the next real interval.
+				event.is_injected = (pdata->flags & LLMHF_INJECTED) ||
+									(pdata->flags & LLMHF_LOWER_IL_INJECTED);
+				event.gap_us = 0;
+
+				if (!event.is_injected)
+				{
+					uint64_t now_us = qpc_now_us();
+					uint64_t previous_us = g_last_event_us[button];
+
+					if (now_us != 0)
+					{
+						if (previous_us != 0 && now_us >= previous_us)
+						{
+							uint64_t gap = now_us - previous_us;
+							event.gap_us = (gap > UINT32_MAX) ? UINT32_MAX : (uint32_t)gap;
+						}
+
+						g_last_event_us[button] = now_us;
+					}
+				}
+
 				event.data = 0;
 
 				// For wheel events, store the signed delta in the data field
@@ -56,7 +121,6 @@ static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lPara
 				event.is_down = mouse_hook_is_button_down(wParam);
 				event.x = pdata->pt.x;
 				event.y = pdata->pt.y;
-				event.is_injected = (pdata->flags & LLMHF_INJECTED) || (pdata->flags & LLMHF_LOWER_IL_INJECTED);
 
 				LRESULT result = manager->callback(&event, manager->user_data);
 				if (result != 0)
@@ -114,6 +178,12 @@ bool mouse_hook_install(MouseHookManager *manager)
 		return false;
 
 	manager->installed = true;
+
+	// A reinstall starts with no history: keeping the old stamps would measure
+	// the first event after recovery against one from before it, which can be
+	// milliseconds or hours ago, and either answer is meaningless.
+	memset(g_last_event_us, 0, sizeof(g_last_event_us));
+
 	trace_lifecycle(TRACE_LIFE_HOOK_INSTALL);
 	return true;
 }
