@@ -1,4 +1,5 @@
 #include "app_controller.h"
+#include "../utils/autostart.h"
 #include "../ui/language.h"
 #include <strsafe.h>
 
@@ -200,6 +201,41 @@ void app_controller_set_log_blocks(AppController *controller, bool enabled)
 }
 
 // Enable or disable the opt-in self-learning sampler
+void app_controller_set_open_window_on_start(AppController *controller, bool enabled)
+{
+	if (!controller || !controller->prefs)
+		return;
+
+	controller->prefs->open_window_on_start = enabled;
+	mark_dirty(controller);
+}
+
+LONG app_controller_set_autostart(AppController *controller, bool enabled)
+{
+	if (!controller)
+		return ERROR_INVALID_PARAMETER;
+
+	LONG result = autostart_set_enabled(enabled);
+
+	// The Run key is the state, so there is nothing in Preferences to save. It is
+	// still marked dirty on purpose: that is the one signal both views listen to,
+	// and skipping it would leave the window showing a checkbox that no longer
+	// matches the registry.
+	if (result == ERROR_SUCCESS)
+		mark_dirty(controller);
+
+	return result;
+}
+
+void app_controller_set_pause(AppController *controller, uint32_t minutes)
+{
+	if (!controller || !controller->context)
+		return;
+
+	context_filter_set_pause(controller->context, GetTickCount64(), minutes * 60000u);
+	mark_dirty(controller);
+}
+
 void app_controller_set_learning(AppController *controller, bool enabled)
 {
 	if (!controller || !controller->prefs)

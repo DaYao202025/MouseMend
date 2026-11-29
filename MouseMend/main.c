@@ -34,6 +34,7 @@
 #include "src/core/hook_watchdog.h"
 #include "src/core/learning_service.h"
 #include "src/core/profile_store.h"
+#include "src/ui/settings_shell.h"
 #include "src/core/context_filter.h"
 #include "src/core/context_service.h"
 #include "src/core/context_store.h"
@@ -82,6 +83,10 @@ typedef struct
 
 	// Modeless settings window (may not exist)
 	SettingsWindow settings;
+
+	// The settings window (2.6.0): a second view of the same state, owned here so
+	// there is exactly one copy and one lifetime.
+	SettingsShell settings_ui;
 
 	// Blocked-click history
 	BlockLogQueue log_queue;
@@ -233,6 +238,26 @@ static void ResetStatsSink(void *user);
 static void ObserverSink(void *user);
 static void RemoveContextPath(ContextMode list, uint32_t index);
 static void PromptAddContextPath(ContextMode list);
+
+// Everything the settings window displays, gathered in one place.
+//
+// The window never reads application state directly: it asks for this mirror. That
+// keeps the dependency one-way (window -> main), which is what lets the page files
+// be compiled and reviewed without knowing how the program is put together.
+static void CollectSettingsMirror(SettingsMirror *out, void *user)
+{
+	AppState *app = (AppState *)user;
+
+	if (!out || !app)
+		return;
+
+	BuildSnapshot(&out->snapshot, app);
+	out->prefs = app->prefs;
+	learning_service_snapshot(&app->learning, &out->advice);
+	context_filter_copy_policy(&app->context_filter, &out->policy);
+	out->autostart = autostart_is_enabled();
+	out->paused = context_filter_is_paused(&app->context_filter, GetTickCount64());
+}
 
 // Poll the physical state of the mouse buttons that can trigger a block
 // GetAsyncKeyState works without a hook, so it is the evidence used to prove that
@@ -2099,7 +2124,21 @@ static bool HandleMenuCommand(AppState *app, HWND hWnd, UINT menu_id)
 	}
 	if (menu_id == IDM_OPEN_SETTINGS)
 	{
-		OpenCheckupWindow();
+		// The tray entry and the check-up window's button both land here. The
+		// check-up window keeps its own entry (it is the main window, not a
+		// setting), so this opens the settings window rather than that one.
+		//
+		// Owned by the check-up window when it exists, not by the tray window: an
+		// owned window is always above its owner, and the tray window is hidden -
+		// so with the tray as owner, clicking the main window sent the settings
+		// window underneath it. The user reads that as "the settings window
+		// disappeared".
+		HWND settings_owner = g_app.settings.hwnd ? g_app.settings.hwnd : g_app.hWnd;
+
+		if (!settings_shell_open(&g_app.settings_ui, g_app.hInstance, settings_owner,
+								 CollectSettingsMirror, &g_app))
+			ShowErrorMessageBox(lang_str(STR_SETTINGS_UNAVAILABLE));
+
 		return true;
 	}
 	if (menu_id == IDM_RESET_STATS)
@@ -2581,6 +2620,11 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 	case WM_APP_STATE_CHANGED:
 		g_app.state_msg_pending = false;
 		UpdateTrayTooltip();
+
+		// The settings window is the second view of this same state. Refresh it
+		// from the one signal every change already produces, instead of adding a
+		// second notification path that could be forgotten at a call site.
+		settings_shell_refresh(&g_app.settings_ui);
 		return 0;
 
 	case WM_NOTIFYICON:

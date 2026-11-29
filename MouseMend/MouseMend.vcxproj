@@ -190,6 +190,8 @@
     <ClCompile Include="src\ui\log_format.c" />
     <ClCompile Include="src\ui\ripple_view.c" />
     <ClCompile Include="src\ui\settings_window.c" />
+    <ClCompile Include="src\ui\settings_shell.c" />
+    <ClCompile Include="src\ui\pages\page_general.c" />
     <ClCompile Include="src\ui\status_bar.c" />
     <ClCompile Include="src\ui\window_layout.c" />
     <ClCompile Include="src\ui\tray_icon.c" />

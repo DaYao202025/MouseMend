@@ -347,6 +347,25 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_SB_SAVE_FAILED] = L"Settings could not be saved and will be lost on restart",
 	[STR_SB_ADVICE_FMT] = L"%u threshold suggestion(s) waiting in the tray menu",
 	[STR_LEARNING_APPLIED_FMT] = L"Learning applied: %s",
+
+	// Settings window (2.6.0)
+	[STR_SETTINGS_WINDOW_TITLE] = L"MouseMend settings",
+	[STR_SETTINGS_TAB_GENERAL] = L"General",
+	[STR_SETTINGS_ABOUT] = L"About",
+	[STR_SETTINGS_CLOSE] = L"Close",
+	[STR_SETTINGS_ENABLE] = L"Protect the mouse",
+	[STR_SETTINGS_PAUSE] = L"Pause",
+	[STR_SETTINGS_PAUSE_PAUSED] = L"Pause (paused now)",
+	[STR_SETTINGS_PAUSE_OFF] = L"Do not pause",
+	[STR_SETTINGS_PAUSE_5] = L"Pause for 5 minutes",
+	[STR_SETTINGS_PAUSE_10] = L"Pause for 10 minutes",
+	[STR_SETTINGS_PAUSE_30] = L"Pause for 30 minutes",
+	[STR_SETTINGS_LANGUAGE] = L"Language",
+	[STR_SETTINGS_AUTOSTART] = L"Start with Windows",
+	[STR_SETTINGS_OPEN_ON_START] = L"Open this window at start-up",
+	[STR_SETTINGS_NOTIFY] = L"Say something when a click is blocked",
+	[STR_SETTINGS_LOG] = L"Save blocked clicks to a file",
+	[STR_SETTINGS_OPEN_LOG] = L"Open folder",
 };
 
 // Simplified Chinese strings
@@ -666,6 +685,25 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_SB_SAVE_FAILED] = L"设置保存失败，重启后会丢失",
 	[STR_SB_ADVICE_FMT] = L"有 %u 项阈值建议可在托盘菜单采纳",
 	[STR_LEARNING_APPLIED_FMT] = L"已采用学习建议：%s",
+
+	// 设置窗体（2.6.0）
+	[STR_SETTINGS_WINDOW_TITLE] = L"MouseMend 设置",
+	[STR_SETTINGS_TAB_GENERAL] = L"常规",
+	[STR_SETTINGS_ABOUT] = L"关于",
+	[STR_SETTINGS_CLOSE] = L"关闭",
+	[STR_SETTINGS_ENABLE] = L"防护鼠标",
+	[STR_SETTINGS_PAUSE] = L"暂停",
+	[STR_SETTINGS_PAUSE_PAUSED] = L"暂停（正在暂停中）",
+	[STR_SETTINGS_PAUSE_OFF] = L"不暂停",
+	[STR_SETTINGS_PAUSE_5] = L"暂停 5 分钟",
+	[STR_SETTINGS_PAUSE_10] = L"暂停 10 分钟",
+	[STR_SETTINGS_PAUSE_30] = L"暂停 30 分钟",
+	[STR_SETTINGS_LANGUAGE] = L"语言",
+	[STR_SETTINGS_AUTOSTART] = L"开机自动启动",
+	[STR_SETTINGS_OPEN_ON_START] = L"开机时打开这个窗口",
+	[STR_SETTINGS_NOTIFY] = L"拦截时提示一下",
+	[STR_SETTINGS_LOG] = L"把拦截记录保存成文件",
+	[STR_SETTINGS_OPEN_LOG] = L"打开文件夹",
 };
 
 // Button names, indexed by MouseButton

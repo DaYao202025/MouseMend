@@ -74,6 +74,21 @@ void app_controller_set_notify_blocks(AppController *controller, bool enabled);
 void app_controller_set_log_blocks(AppController *controller, bool enabled);
 void app_controller_set_learning(AppController *controller, bool enabled);
 
+// Whether the window appears when Windows starts the program at logon.
+//
+// It lives here because the settings window is the second view of the same
+// state: with main.c writing this field directly, the window would have had to
+// become a third writer, and "the tray says one thing, the window another" is a
+// class of bug that costs more than a setter.
+void app_controller_set_open_window_on_start(AppController *controller, bool enabled);
+
+// Register or remove the Run entry. Returns the Win32 error code, because the
+// registry can genuinely refuse and the caller has to be able to say so.
+LONG app_controller_set_autostart(AppController *controller, bool enabled);
+
+// Pause the context filter for this many minutes, 0 meaning "resume now".
+void app_controller_set_pause(AppController *controller, uint32_t minutes);
+
 // Context policy. The filter is borrowed, not owned.
 void app_controller_attach_context(AppController *controller, ContextFilter *filter);
 void app_controller_set_context_mode(AppController *controller, ContextMode mode);

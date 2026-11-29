@@ -1,5 +1,6 @@
 #include "settings_window.h"
 #include "language.h"
+#include "../../menu_ids.h"
 #include "help_window.h"
 #include "status_bar.h"
 #include "window_layout.h"
@@ -2151,13 +2152,11 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 			return TRUE;
 
 		case IDC_SETTINGS:
-			// TODO(2.6.x): this button opens the settings window. That window does
-			// not exist yet, so the button explains itself in the status bar - and
-			// THIS BRANCH MUST GO when the window is built, together with
-			// STR_SETTINGS_PENDING. Leaving it would answer a working button with
-			// "coming soon".
-			if (window && window->notice)
-				window->notice(window->notice_user, lang_str(STR_SETTINGS_PENDING), 10000);
+			// The settings window exists now (2.6.0), so this button does what its
+			// label says. It asks the main window to open it rather than opening it
+			// itself: the main window owns the shell's lifetime, and a second owner
+			// would eventually show two copies.
+			PostMessageW(GetParent(hDlg), WM_COMMAND, MAKEWPARAM(IDM_OPEN_SETTINGS, 0), 0);
 			return TRUE;
 
 		case IDC_VERSION_NOTES:

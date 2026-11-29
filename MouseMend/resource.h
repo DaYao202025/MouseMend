@@ -55,6 +55,26 @@
 #define IDC_ABOUT_LIMITS                1037
 #define IDC_ABOUT_ORIGIN                1038
 
+// Settings window (2.6.0). Numbered above the check-up window's range so a
+// future control can be added to either without a collision.
+#define IDD_SETTINGS_MAIN               110
+#define IDD_PAGE_GENERAL                111
+
+#define IDC_SETTINGS_TAB                1100
+#define IDC_SETTINGS_ABOUT              1101
+#define IDC_SETTINGS_CLOSE              1102
+
+#define IDC_G_ENABLE                    1120
+#define IDC_G_PAUSE_LABEL               1121
+#define IDC_G_PAUSE                     1122
+#define IDC_G_LANG_LABEL                1123
+#define IDC_G_LANG                      1124
+#define IDC_G_AUTOSTART                 1125
+#define IDC_G_OPEN_ON_START             1126
+#define IDC_G_NOTIFY                    1127
+#define IDC_G_LOG                       1128
+#define IDC_G_OPEN_LOG                  1129
+
 // Help windows
 #define IDC_VERSION_NOTES               1039
 #define IDC_LOG_HELP                    1040

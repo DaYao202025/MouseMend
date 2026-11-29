@@ -274,3 +274,44 @@ END
 
 /////////////////////////////////////////////////////////////////////////////
 #endif    // not APSTUDIO_INVOKED
+
+/////////////////////////////////////////////////////////////////////////////
+// Settings window (2.6.0)
+//
+// The shell owns the tab strip and the bottom bar; every page is a child dialog
+// (DS_CONTROL) that the shell positions inside the tab's display rectangle. The
+// alternative - one big dialog with all the controls - would put six pages worth
+// of ids in one namespace and make the tab switch a visibility puzzle.
+
+IDD_SETTINGS_MAIN DIALOGEX 0, 0, 380, 268
+// WS_CLIPCHILDREN is not optional here: the page is a child window that covers
+// most of the client area, and without it every repaint of the shell paints the
+// background over the page first - visible as a white flash when switching tabs.
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN
+EXSTYLE WS_EX_APPWINDOW
+CAPTION ""
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    CONTROL         "", IDC_SETTINGS_TAB, "SysTabControl32", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 7, 7, 366, 236
+    PUSHBUTTON      "", IDC_SETTINGS_ABOUT, 7, 249, 50, 14
+    DEFPUSHBUTTON   "", IDC_SETTINGS_CLOSE, 310, 249, 63, 14
+END
+
+// Net area of the tab is 366x236 minus the strip and insets; the page is laid
+// out by TabCtrl_AdjustRect at run time, so these numbers only have to be close
+// enough for the resource editor to be usable.
+IDD_PAGE_GENERAL DIALOGEX 0, 0, 350, 210
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    CONTROL         "", IDC_G_ENABLE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 8, 200, 10
+    LTEXT           "", IDC_G_PAUSE_LABEL, 7, 27, 90, 9
+    COMBOBOX        IDC_G_PAUSE, 100, 25, 120, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_G_LANG_LABEL, 230, 27, 40, 9
+    COMBOBOX        IDC_G_LANG, 268, 25, 76, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "", IDC_G_AUTOSTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 50, 200, 10
+    CONTROL         "", IDC_G_OPEN_ON_START, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 18, 64, 250, 10
+    CONTROL         "", IDC_G_NOTIFY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 84, 320, 10
+    CONTROL         "", IDC_G_LOG, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 98, 200, 10
+    PUSHBUTTON      "", IDC_G_OPEN_LOG, 230, 96, 90, 14
+END
