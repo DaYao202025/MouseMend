@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.5.2-blue.svg)
+![Version](https://img.shields.io/badge/version-2.7.0-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%207%20%7C%2010%20%7C%2011-lightgrey.svg)
 ![Language](https://img.shields.io/badge/language-C-informational.svg)
 ![Toolset](https://img.shields.io/badge/toolset-MSVC%20v145-purple.svg)
@@ -23,7 +23,7 @@
 
 ## Download / 下载
 
-Latest release / 最新版本：**[v2.5.2](https://github.com/DaYao202025/MouseMend/releases/tag/v2.5.2)**
+Latest release / 最新版本：**[v2.7.0](https://github.com/DaYao202025/MouseMend/releases/tag/v2.7.0)**
 
 - `MouseMend-x64.exe` —— 64 位 Windows 用这个 / for 64-bit Windows
 - `MouseMend-x86.exe` —— 仅 32 位 Windows / 32-bit only
