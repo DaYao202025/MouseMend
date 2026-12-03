@@ -1,5 +1,51 @@
 # Changelog / 更新记录
 
+## 2.7.0 — 2026-12-01
+
+> 设置窗体：托盘里能做的每一项，窗体里都能做，而且带按钮、说明与状态。
+> 顺带修掉三处只有在这个窗体里才暴露的缺陷，并把整个程序改成 DPI 感知。
+
+### 新增 / Added
+
+- **设置窗体**（六个页签，托盘入口与体检窗体的「设置」按钮都能打开）：
+  - **常规**：启用防护、暂停、语言、开机自启、开机打开窗体、拦截提示、日志开关；
+  - **阈值与手感**：七个按键各自的开关与阈值滑块（1–200 ms，可 ±5）、松手延迟、
+    拖拽距离、智能拖拽保护；
+  - **白名单 / 黑名单**：模式三选一、列表增删、一键添加"当前程序"（按钮上写明是哪个程序）、
+    从文件添加；
+  - **自学习**：两行分布图（弹跳 / 人手）、当前阈值与建议值的位置、影子数字
+    （"若采用会多挡几次、少挡几次"）、采用与清空；
+  - **诊断**：统计块、实时事件流（与体检窗口同一份数据）、导出诊断包、恢复默认。
+  - 草稿模型：值控件改动不立即写注册表，按「确定」一次提交；托盘在窗口开着时改了设置，
+    窗口会先提示再关闭，不会静默丢改动。
+  A settings window with six tabs: general, buttons and feel, white list, black list,
+  self-learning with its histogram, and diagnostics. Values are drafted and written
+  on OK; a change made from the tray warns before the window closes.
+
+- **DPI 感知**：程序不再是"位图拉伸"的 DPI-unaware 程序，125%/150% 缩放下文字清晰、
+  布局按真实 DPI 重排。
+  The program is DPI aware now: at 125% and 150% scaling the text is crisp instead of a
+  stretched bitmap.
+
+### 修复 / Fixed
+
+- **设置页被页签控件压住**：页面建在了页签的 z 序下方，页签把自身底色画在页面上，
+  看起来像"半透明页"。现在页面置顶，并在切页时重画背景。
+  A settings page could sit under the tab strip and the window looked washed out.
+- **「启用防护」显示与实际相反**：它绑的是"钩子是否装着"这个运行时读数，于是每个按键都
+  关掉后仍显示「防护中」，点确定还会把刚关掉的防护重新打开。现在绑"是否至少有一个按键
+  被监控"。
+  The protection box read "on" while every button was off, and pressing OK turned
+  filtering back on.
+- **立即生效命令互相撞号**：`IDM_RESTORE_DEFAULTS` 的数值与窗体自己的「取消」按钮相同，
+  于是点「恢复默认设置」会静默关掉窗口（既不弹确认也不执行）。命令改走专用消息。
+  Pressing "restore defaults" closed the window silently: that command's id was the
+  same number as the dialog's Cancel button.
+
+### 其它 / Other
+
+- 版本说明的每个版本最多 5 行（大版本）/ 3 行（小版本），由单测守着。
+
 ## 2.5.2 — 2026-11-29
 
 > 一轮完整审计（自查 + 第三方盲审）之后修的四条，加上版本说明的行数规矩。

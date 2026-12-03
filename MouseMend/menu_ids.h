@@ -23,7 +23,20 @@
 #define IDM_TOGGLE_OPEN_ON_START (WM_USER + 21)
 #define IDM_TOGGLE_NOTIFY (WM_USER + 15)
 #define IDM_TOGGLE_LOG (WM_USER + 16)
-#define IDM_OPEN_SETTINGS (WM_USER + 17)
+// Opens the check-up window (the one with the test area). The tray's entry is
+// labelled 鼠标体检..., which is exactly what it does - the name used to be
+// IDM_OPEN_SETTINGS because that window was called "settings" before 2.6.0.
+//
+// It is NOT the settings window's command: that one is IDM_OPEN_SETTINGS_WINDOW
+// below, reachable only from the check-up window's own 设置 button. The two were
+// one id for a while, and the result was that the tray entry silently started
+// opening the wrong window while the check-up window lost its only menu entry.
+#define IDM_OPEN_CHECKUP (WM_USER + 17)
+
+// Opens the settings window. Only the check-up window's 设置 button sends this.
+// Deliberately absent from the tray menu: settings are reached through the window
+// that owns them, so there is one入口 and one owner.
+#define IDM_OPEN_SETTINGS_WINDOW (WM_USER + 400)
 #define IDM_OPEN_LOG_FOLDER (WM_USER + 18)
 #define IDM_EXPORT_SUPPORT (WM_USER + 19)
 
@@ -31,6 +44,15 @@
 // Posted from the mouse hook callback so the balloon is composed outside the
 // hook (a low-level hook that takes too long is silently removed by Windows).
 #define WM_APP_NOTIFY_BLOCKED (WM_APP + 10)
+
+// An exact threshold, sent by the settings window's sliders.
+//
+// WM_COMMAND has no room for a value, and the IDM_THRESHOLD_CUSTOM* ids open an
+// input box: right for a menu click, useless for a slider that produces a value
+// per pixel. So the value travels in a message of its own:
+//   wParam = MouseButton, lParam = milliseconds (THRESHOLD_MIN_VALUE..MAX_VALUE)
+// The receiver validates both and drops anything out of range.
+#define WM_APP_SET_THRESHOLD (WM_APP + 22)
 #define WM_APP_LOG_FLUSH (WM_APP + 11)
 #define WM_APP_STATE_CHANGED (WM_APP + 12)
 
@@ -53,6 +75,18 @@
 // test's hardcoded IDs and the threshold codec keep their values.
 #define IDM_TOGGLE_LEARNING (WM_USER + 81)
 #define IDM_ADOPT_LEARNING (WM_USER + 82)
+
+// Delete every self-learning sample: the ring in memory and the file on disk.
+//
+// Not the same as IDM_RESET_STATS, which clears the blocked counters and the
+// notification baseline. This one throws away the only evidence behind a
+// suggestion, so it asks first and says it cannot be undone.
+//
+// +97, not the next free number after the other learning ids: +83 is
+// IDM_PAUSE_CONTEXT (the submenu handle), and a second id with the same value is a
+// duplicate case label the moment both are classified.
+#define IDM_RESET_LEARNING (WM_USER + 97)
+
 #define IDM_PAUSE_CONTEXT (WM_USER + 83)
 
 // One-click rule for the program that was in front a moment ago. The polling

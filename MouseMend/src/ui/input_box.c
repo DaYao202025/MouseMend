@@ -1,5 +1,6 @@
 #include "input_box.h"
 #include "language.h"
+#include "ui_dpi.h"
 #include <strsafe.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -148,11 +149,16 @@ bool input_box_show(HINSTANCE hInstance, LPCWSTR title, LPCWSTR prompt,
 	wc.lpszClassName = INPUT_BOX_CLASS_NAME;
 	RegisterClassW(&wc);
 
+	// Every coordinate below is a 96 dpi pixel value, scaled on the way in: this
+	// window is built in code rather than from a dialog template, so nothing else
+	// would make it grow with the DPI - and the message font it uses does grow.
+#define S(px) ui_dpi_scale(px)
+
 	HWND hWnd = CreateWindowExW(
 		WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
 		INPUT_BOX_CLASS_NAME, title,
 		WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-		CW_USEDEFAULT, CW_USEDEFAULT, INPUT_BOX_WIDTH, INPUT_BOX_HEIGHT,
+		CW_USEDEFAULT, CW_USEDEFAULT, S(INPUT_BOX_WIDTH), S(INPUT_BOX_HEIGHT),
 		NULL, NULL, hInstance, NULL);
 
 	if (!hWnd)
@@ -163,22 +169,24 @@ bool input_box_show(HINSTANCE hInstance, LPCWSTR title, LPCWSTR prompt,
 
 	HWND hLabel = CreateWindowExW(0, L"STATIC", prompt,
 								  WS_CHILD | WS_VISIBLE | SS_LEFT,
-								  20, 18, 290, 22, hWnd, NULL, hInstance, NULL);
+								  S(20), S(18), S(290), S(22), hWnd, NULL, hInstance, NULL);
 
 	HWND hEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", buffer,
 								 WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_AUTOHSCROLL,
-								 20, 48, 290, 26, hWnd, (HMENU)IDC_INPUT_EDIT, hInstance, NULL);
+								 S(20), S(48), S(290), S(26), hWnd, (HMENU)IDC_INPUT_EDIT, hInstance, NULL);
 
 	// The buttons end where the field and the prompt end. They used to stop at
 	// 320 while everything above stopped at 310, which left the pair floating ten
 	// pixels past the edge it belongs to.
 	HWND hOK = CreateWindowExW(0, L"BUTTON", lang_str(STR_OK),
 							   WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-							   140, 90, 80, 30, hWnd, (HMENU)IDOK, hInstance, NULL);
+							   S(140), S(90), S(80), S(30), hWnd, (HMENU)IDOK, hInstance, NULL);
 
 	HWND hCancel = CreateWindowExW(0, L"BUTTON", lang_str(STR_CANCEL),
 								   WS_CHILD | WS_VISIBLE,
-								   230, 90, 80, 30, hWnd, (HMENU)IDCANCEL, hInstance, NULL);
+								   S(230), S(90), S(80), S(30), hWnd, (HMENU)IDCANCEL, hInstance, NULL);
+
+#undef S
 
 	// Use the system message font instead of the ancient bitmap font
 	HFONT hFont = NULL;

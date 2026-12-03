@@ -23,7 +23,8 @@ CommandGroup command_classify(UINT menu_id)
 	case IDM_TOGGLE_LOG:
 	case IDM_OPEN_LOG_FOLDER:
 	case IDM_EXPORT_SUPPORT:
-	case IDM_OPEN_SETTINGS:
+	case IDM_OPEN_CHECKUP:
+	case IDM_OPEN_SETTINGS_WINDOW:
 	case IDM_RESET_STATS:
 	case IDM_PRESET_DEFAULT:
 	case IDM_PRESET_OFFICE:
@@ -35,6 +36,7 @@ CommandGroup command_classify(UINT menu_id)
 
 	case IDM_TOGGLE_LEARNING:
 	case IDM_ADOPT_LEARNING:
+	case IDM_RESET_LEARNING:
 		return COMMAND_GROUP_LEARNING;
 
 	case IDM_PAUSE_CONTEXT:

@@ -160,6 +160,7 @@
   <ItemGroup>
     <ClCompile Include="..\..\main.c" />
     <ClCompile Include="..\..\src\core\config.c" />
+    <ClCompile Include="..\..\src\core\settings_mirror.c" />
     <ClCompile Include="..\..\src\core\debouncer.c" />
     <ClCompile Include="..\..\src\core\app_controller.c" />
     <ClCompile Include="..\..\src\core\app_snapshot.c" />
@@ -190,7 +191,13 @@
     <ClCompile Include="..\..\src\ui\settings_window.c" />
     <ClCompile Include="..\..\src\ui\settings_shell.c" />
     <ClCompile Include="..\..\src\ui\pages\page_general.c" />
+    <ClCompile Include="..\..\src\ui\pages\page_thresholds.c" />
+    <ClCompile Include="..\..\src\ui\pages\page_diagnostics.c" />
+    <ClCompile Include="..\..\src\ui\pages\page_learning.c" />
+    <ClCompile Include="..\..\src\ui\chart.c" />
+    <ClCompile Include="..\..\src\ui\pages\page_context_list.c" />
     <ClCompile Include="..\..\src\ui\status_bar.c" />
+    <ClCompile Include="..\..\src\ui\ui_dpi.c" />
     <ClCompile Include="..\..\src\ui\window_layout.c" />
     <ClCompile Include="..\..\src\ui\tray_icon.c" />
     <ClCompile Include="..\..\src\utils\autostart.c" />

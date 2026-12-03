@@ -1,7 +1,158 @@
 #include "log_format.h"
 
+#include "../core/debouncer.h"
 #include <strsafe.h>
 #include <string.h>
+
+// ------------------------------------------------------- session reconstruction
+
+// One finished click: fold it into the session numbers and, when it was refused,
+// into the visible rows.
+//
+// rows is filled newest first by inserting at the front; capacity is at most
+// SETTINGS_LOG_ROWS, so nothing here is worth an index juggling.
+static void accept_row(const ClickRow *row, ClickRow *rows, uint32_t capacity,
+					   uint32_t *produced, SessionStats *stats)
+{
+	if (!row)
+		return;
+
+	if (stats)
+	{
+		stats->clicks++;
+
+		if (row->blocked)
+			stats->blocks++;
+
+		if (row->near_miss)
+			stats->near_misses++;
+
+		// A scroll rhythm is not a click rhythm; mixing them would let a slow wheel
+		// drag the average up and hide a real double click (same rule as the live
+		// pane's record_gap).
+		if (row->has_gap && row->button != MOUSE_BUTTON_WHEEL &&
+			row->button != MOUSE_BUTTON_HWHEEL)
+		{
+			if (stats->gap_samples == 0 || row->gap_ms < stats->gap_min_ms)
+				stats->gap_min_ms = row->gap_ms;
+
+			if (stats->gap_samples == 0 || row->gap_ms > stats->gap_max_ms)
+				stats->gap_max_ms = row->gap_ms;
+
+			stats->gap_sum_ms += row->gap_ms;
+			stats->gap_samples++;
+		}
+	}
+
+	if (!row->blocked || !rows || *produced >= capacity)
+		return;
+
+	if (*produced > 0)
+		memmove(&rows[1], &rows[0], (size_t)(*produced) * sizeof(rows[0]));
+
+	rows[0] = *row;
+	(*produced)++;
+}
+
+uint32_t log_session_blocked_rows(const TraceEntry *entries, uint32_t count,
+								  uint64_t since_tick, ClickRow *rows, uint32_t capacity,
+								  SessionStats *stats)
+{
+	if (stats)
+		memset(stats, 0, sizeof(*stats));
+
+	if (!entries || count == 0)
+		return 0;
+
+	ClickRow pending[MOUSE_BUTTON_COUNT];
+	bool active[MOUSE_BUTTON_COUNT];
+
+	memset(pending, 0, sizeof(pending));
+	memset(active, 0, sizeof(active));
+
+	uint32_t produced = 0;
+
+	// Oldest first: a press has to be seen before the release that closes it, and
+	// the entries arrive newest first.
+	for (uint32_t i = count; i-- > 0;)
+	{
+		const TraceEntry *entry = &entries[i];
+
+		if (entry->timestamp < since_tick)
+			continue; // before this window opened: not this session
+
+		if (entry->button < 0 || entry->button >= MOUSE_BUTTON_COUNT)
+			continue;
+
+		const bool wheel = entry->button == MOUSE_BUTTON_WHEEL ||
+						   entry->button == MOUSE_BUTTON_HWHEEL;
+
+		if (wheel)
+		{
+			// A scroll has no press and no release: the event is the whole action
+			ClickRow row;
+			memset(&row, 0, sizeof(row));
+			row.button = entry->button;
+			row.down_tick = entry->timestamp;
+			row.gap_ms = entry->decision.elapsed_ms;
+			row.has_gap = !entry->decision.first_event;
+			row.released = true;
+			row.blocked = debounce_decision_is_false_click(&entry->decision);
+			row.near_miss = entry->decision.near_miss;
+			row.reason = entry->decision.reason;
+
+			accept_row(&row, rows, capacity, &produced, stats);
+			continue;
+		}
+
+		ClickRow *row = &pending[entry->button];
+
+		if (entry->is_down)
+		{
+			// A second press while the previous one is still open means its release
+			// never arrived; report that one as incomplete instead of overwriting it.
+			if (active[entry->button])
+			{
+				row->released = false;
+				row->expired = true;
+				accept_row(row, rows, capacity, &produced, stats);
+			}
+
+			memset(row, 0, sizeof(*row));
+			row->button = entry->button;
+			row->down_tick = entry->timestamp;
+			row->gap_ms = entry->decision.elapsed_ms;
+			row->has_gap = !entry->decision.first_event;
+			row->blocked = debounce_decision_is_false_click(&entry->decision);
+			row->near_miss = entry->decision.near_miss;
+			row->reason = entry->decision.reason;
+			active[entry->button] = true;
+		}
+		else if (active[entry->button])
+		{
+			row->released = true;
+			row->hold_ms = (entry->timestamp >= row->down_tick)
+							   ? (entry->timestamp - row->down_tick)
+							   : 0;
+			accept_row(row, rows, capacity, &produced, stats);
+			active[entry->button] = false;
+		}
+	}
+
+	// A press whose release was swallowed or lost is still a press the user made,
+	// and still a block when the engine refused it.
+	for (int button = 0; button < MOUSE_BUTTON_COUNT; button++)
+	{
+		if (!active[button])
+			continue;
+
+		pending[button].released = false;
+		pending[button].expired = true;
+		accept_row(&pending[button], rows, capacity, &produced, stats);
+	}
+
+	return produced;
+}
 
 // Format a millisecond count, or a dash when there is nothing to measure
 static void format_cell_number(uint64_t value, bool valid, wchar_t *buffer, size_t buffer_count)
@@ -318,6 +469,63 @@ void log_format_status(const AppSnapshot *snapshot, wchar_t *buffer, size_t buff
 	// The capability summary is NOT appended here any more: it has its own four
 	// controls, each with its own colour. Keeping it inside this string meant the
 	// whole sentence had to be repainted whenever any one of them changed.
+}
+
+void log_format_diagnostics_summary(const AppSnapshot *snapshot, wchar_t *buffer, size_t buffer_count)
+{
+	wchar_t line[160];
+	wchar_t cell[96];
+	bool any_button = false;
+
+	if (!buffer || buffer_count == 0)
+		return;
+
+	buffer[0] = L'\0';
+
+	if (!snapshot)
+		return;
+
+	StringCchPrintfW(buffer, buffer_count, lang_str(STR_STATS_FMT), snapshot->total_blocks);
+
+	// Only the buttons that actually blocked something. A list of seven zeroes
+	// answers nothing, and it buries the one number the user came for.
+	for (int button = 0; button < MOUSE_BUTTON_COUNT; button++)
+	{
+		if (snapshot->blocks[button] == 0)
+			continue;
+
+		any_button = true;
+		StringCchPrintfW(line, ARRAYSIZE(line), L"\n  %s",
+						 lang_format_blocked_button(cell, ARRAYSIZE(cell), (MouseButton)button,
+													snapshot->blocks[button]));
+		StringCchCatW(buffer, buffer_count, line);
+	}
+
+	// A healthy mouse has no per-button numbers at all, and "0 blocked" on its own
+	// looks like a report that failed to fill in. Say that it is normal.
+	if (!any_button)
+	{
+		StringCchCatW(buffer, buffer_count, L"\n");
+		StringCchCatW(buffer, buffer_count, lang_str(STR_STATS_EMPTY));
+	}
+
+	// The two counters below only exist to make a silent failure visible, so they
+	// are printed only when they are non-zero: "0 times" reads as an incident.
+	if (snapshot->hook_recoveries > 0)
+	{
+		StringCchPrintfW(cell, ARRAYSIZE(cell), lang_str(STR_DIAGNOSTICS_HOOK_FMT),
+						 snapshot->hook_recoveries);
+		StringCchCatW(buffer, buffer_count, L"\n");
+		StringCchCatW(buffer, buffer_count, cell);
+	}
+
+	if (snapshot->unhandled_menu_ids > 0)
+	{
+		StringCchPrintfW(line, ARRAYSIZE(line),
+						 lang_str(STR_DIAGNOSTICS_UNHANDLED_FMT), snapshot->unhandled_menu_ids);
+		StringCchCatW(buffer, buffer_count, L"\n");
+		StringCchCatW(buffer, buffer_count, line);
+	}
 }
 
 void log_format_lf_to_crlf(const wchar_t *source, wchar_t *destination, size_t destination_count)

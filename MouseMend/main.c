@@ -259,6 +259,69 @@ static void CollectSettingsMirror(SettingsMirror *out, void *user)
 	out->paused = context_filter_is_paused(&app->context_filter, GetTickCount64());
 }
 
+// One button's histograms, plus what a candidate threshold would have done to the
+// samples already collected.
+//
+// This is the learning page's whole data feed: the chart needs the two rows, and the
+// sentence underneath the chart needs the two shadow counters. Reading them together
+// is also what keeps the two consistent - the chart and "2 more presses would have
+// been blocked" describe the same samples.
+static bool CollectSettingsLearning(int button, uint32_t candidate_ms, LearningView *out,
+									void *user)
+{
+	AppState *app = (AppState *)user;
+
+	if (!out || !app || button < 0 || button >= MOUSE_BUTTON_COUNT)
+		return false;
+
+	memset(out, 0, sizeof(*out));
+
+	// bucket numbers run 1..256 and mean "that many milliseconds" (signal_ring.h);
+	// the arrays index them from zero so a reader can use ms-1 directly.
+	for (uint32_t bucket = 1; bucket <= SIGNAL_RING_BUCKET_COUNT; bucket++)
+	{
+		out->chatter[bucket - 1] = signal_ring_class_bucket_value(&app->signals, button,
+																 SIGNAL_CLASS_CHATTER, bucket);
+		out->clicks[bucket - 1] = signal_ring_class_bucket_value(&app->signals, button,
+																SIGNAL_CLASS_CLICK, bucket);
+	}
+
+	out->chatter_total = signal_ring_class_samples(&app->signals, button, SIGNAL_CLASS_CHATTER);
+	out->clicks_total = signal_ring_class_samples(&app->signals, button, SIGNAL_CLASS_CLICK);
+
+	if (candidate_ms > 0)
+		learning_shadow_evaluate(&app->signals, button, candidate_ms, &out->would_block,
+								 &out->would_unblock);
+
+	return true;
+}
+
+// The event stream for the settings window's diagnostics page.
+//
+// The same ring the check-up window's live pane reads, and the same rule on a
+// failed copy: that means the hook is writing right now, not that there is nothing
+// to show. Handing back an empty list there would blank the pane on a stray click.
+static bool CollectSettingsEvents(SettingsEvents *out, void *user)
+{
+	static TraceEntry entries[EVENT_HISTORY_CAPACITY];
+	AppState *app = (AppState *)user;
+
+	if (!out || !app)
+		return false;
+
+	BuildSnapshot(&out->snapshot, app);
+
+	uint32_t count = 0;
+
+	if (!event_history_try_copy(&app->history, entries, EVENT_HISTORY_CAPACITY, &count))
+		return false;
+
+	out->entries = entries;
+	out->count = count;
+	out->revision = event_history_revision(&app->history);
+	return true;
+}
+
 // Poll the physical state of the mouse buttons that can trigger a block
 // GetAsyncKeyState works without a hook, so it is the evidence used to prove that
 // a dead hook is really dead rather than merely idle.
@@ -1317,6 +1380,18 @@ static bool SaveSink(const DebounceManager *debounce, const Preferences *prefs, 
 // also makes it modal to that window, which is what the user expects.
 static HWND UiDialogOwner(void)
 {
+	// The TOPMOST of our own windows, not "the main one".
+	//
+	// A dialog owned by the check-up window while the settings window is open is
+	// a *sibling* of the settings window, and siblings have no fixed z-order: the
+	// one activated last wins. That is how opening About from the tray used to end
+	// up underneath the settings window, and the two of them fought for focus.
+	//
+	// Ordering by depth is the whole rule: whichever of our windows is on top owns
+	// the next dialog, so the chain stays a chain.
+	if (settings_shell_is_open(&g_app.settings_ui))
+		return g_app.settings_ui.hwnd;
+
 	if (settings_window_is_visible(&g_app.settings))
 		return g_app.settings.hwnd;
 
@@ -2122,11 +2197,17 @@ static bool HandleMenuCommand(AppState *app, HWND hWnd, UINT menu_id)
 		ExportSupportBundle();
 		return true;
 	}
-	if (menu_id == IDM_OPEN_SETTINGS)
+	if (menu_id == IDM_OPEN_CHECKUP)
 	{
-		// The tray entry and the check-up window's button both land here. The
-		// check-up window keeps its own entry (it is the main window, not a
-		// setting), so this opens the settings window rather than that one.
+		// The tray's 鼠标体检... entry. Nothing else sends this: the check-up window
+		// is where settings are reached from, so it has to be reachable itself.
+		OpenCheckupWindow();
+		return true;
+	}
+	if (menu_id == IDM_OPEN_SETTINGS_WINDOW)
+	{
+		// Only the check-up window's 设置 button sends this. Deliberately not in the
+		// tray menu: one entry point, one owner.
 		//
 		// Owned by the check-up window when it exists, not by the tray window: an
 		// owned window is always above its owner, and the tray window is hidden -
@@ -2135,8 +2216,21 @@ static bool HandleMenuCommand(AppState *app, HWND hWnd, UINT menu_id)
 		// disappeared".
 		HWND settings_owner = g_app.settings.hwnd ? g_app.settings.hwnd : g_app.hWnd;
 
-		if (!settings_shell_open(&g_app.settings_ui, g_app.hInstance, settings_owner,
-								 CollectSettingsMirror, &g_app))
+		// Owner and command target are different windows on purpose: the check-up
+		// window decides z-order and modality, but the tray's message window is the
+		// one whose procedure runs the IDM_* commands. Sending them to the owner did
+		// nothing, which made every 确定 look like a failed save.
+		const SettingsSources sources = {
+			.mirror = CollectSettingsMirror,
+			.mirror_user = &g_app,
+			.events = CollectSettingsEvents,
+			.events_user = &g_app,
+			.learning = CollectSettingsLearning,
+			.learning_user = &g_app,
+		};
+
+		if (!settings_shell_open(&g_app.settings_ui, g_app.hInstance, settings_owner, g_app.hWnd,
+								 &sources))
 			ShowErrorMessageBox(lang_str(STR_SETTINGS_UNAVAILABLE));
 
 		return true;
@@ -2500,6 +2594,29 @@ static bool HandleLearningCommand(AppState *app, UINT menu_id)
 
 		return true;
 	}
+	if (menu_id == IDM_RESET_LEARNING)
+	{
+		// Destructive and not undoable: the histograms are the only evidence behind
+		// a suggestion, and they are persisted, so "clear" has to mean the file too.
+		if (MessageBoxW(UiDialogOwner(), lang_str(STR_CONFIRM_CLEAR_LEARNING), APP_NAME_W,
+						MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+			return true;
+
+		signal_ring_init(&app->signals);
+		profile_store_forget();
+		learning_service_reset(&app->learning);
+
+		// Nothing to *say* afterwards: the chart emptying and the sample counts going
+		// to zero are the feedback, and the user is looking straight at them. But that
+		// only works if the page is told to redraw - and the learning page has no
+		// timer of its own (by design), so without this nudge the chart kept showing
+		// the samples that had just been deleted.
+		//
+		// ObserverSink is the same path every other state change takes, and it
+		// coalesces: the queue never ends up with three of these.
+		ObserverSink(app);
+		return true;
+	}
 
 	return false;
 }
@@ -2626,6 +2743,37 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		// second notification path that could be forgotten at a call site.
 		settings_shell_refresh(&g_app.settings_ui);
 		return 0;
+
+		case WM_APP_SETTINGS_TRAY_WON:
+		// The settings window closed itself because a setting was changed from
+		// the tray while it held unsaved edits. Told here rather than there:
+		// by now that window is gone, and it would have been telling the user
+		// from nowhere.
+		// Owned by whichever of our windows is topmost, not by the tray's hidden
+		// message window: a box parented to a hidden window appears at the
+		// default position, away from the program the user was looking at.
+		MessageBoxW(UiDialogOwner(), lang_str(STR_SETTINGS_TRAY_WON),
+					lang_str(STR_SETTINGS_WINDOW_TITLE), MB_OK | MB_ICONINFORMATION);
+		return 0;
+
+	case WM_APP_SET_THRESHOLD:
+	{
+		// The settings window's sliders, one message per changed row at 确定.
+		//
+		// Validated here rather than trusted: the message crosses a window
+		// boundary, and a value outside 1..200 would be rejected deeper down with
+		// no feedback - the window would then report "could not be saved" for a
+		// bug in its own arithmetic. Through SetButtonThreshold so that this path
+		// and the tray's preset path end up in the same place.
+		const int button = (int)wParam;
+		const int value = (int)(INT_PTR)lParam;
+
+		if (button >= 0 && button < MOUSE_BUTTON_COUNT &&
+			value >= THRESHOLD_MIN_VALUE && value <= THRESHOLD_MAX_VALUE)
+			SetButtonThreshold((MouseButton)button, value);
+
+		return 0;
+	}
 
 	case WM_NOTIFYICON:
 	{

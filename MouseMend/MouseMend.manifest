@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <!--
+    System DPI aware, declared rather than done at run time.
+
+    Until 2026-12-01 this program had no manifest at all, which makes it DPI
+    *unaware*: at 125% or 150% Windows bitmap-stretches the whole window, so
+    nothing ever broke but everything looked soft. Declaring awareness here means
+    the dialogs are laid out again at the real DPI (they are written in dialog
+    units, so they scale by themselves) and the fixed-pixel drawing - the histogram
+    rows, the status strip offsets, the input box size - reads the real DPI too.
+
+    System aware, not per-monitor: this program still supports Windows 7, which has
+    no per-monitor DPI, and a tray utility lives on one monitor. Per-monitor v2
+    would additionally require WM_DPICHANGED handling in every custom-drawn view
+    for a case (dragging the window between differently scaled monitors) that a
+    settings dialog opened from a tray icon rarely sees.
+
+    No assemblyIdentity on purpose: the linker injects one, and a version written
+    here would drift from version.h with nothing to catch it.
+  -->
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>
+    </windowsSettings>
+  </application>
+</assembly>

@@ -111,26 +111,30 @@ typedef struct
 	MouseButton wheel_ripple_button;
 	uint64_t wheel_ripple_tick;
 
-	// Per button press counter; statistics only, the log has no number column
-	uint32_t click_counts[MOUSE_BUTTON_COUNT];
-
-	// The press of each button that is still waiting for its release
+	// The press of each button that is still waiting for its release.
+	//
+	// Belongs to the test log only: that pane is fed from the trace ring, which the
+	// window narrows to the test area's rectangle.
 	ClickRow pending[MOUSE_BUTTON_COUNT];
 
-	// Rolling history of the two log panes, newest first
+	// Rolling history of the two log panes, newest first.
+	//
+	// Two different sources on purpose - see the note at the top of settings_window.c:
+	// test_log is "what was clicked inside the test box", block_log is "what the
+	// filter refused while this window was open, anywhere".
 	LogPane test_log;
 	LogPane block_log;
 
-	// Press to press gap statistics of this session
-	uint64_t gap_min_ms;
-	uint64_t gap_max_ms;
-	uint64_t gap_sum_ms;
-	uint32_t gap_samples;
+	// When this window opened, and the numbers the blocked group reports.
+	//
+	// The group is a session, not a lifetime: "3 blocked" and the three lines under
+	// it must describe the same presses, and the lifetime counters live in the tray's
+	// statistics submenu.
+	uint64_t session_start_tick;
+	SessionStats session;
 
-	// Presses that passed but only just. This is the number that tells a user his
-	// switch is failing even when nothing has been blocked yet.
-	uint32_t near_miss_count;
-	uint64_t near_miss_min_ms;
+	// History revision the blocked group was last rebuilt from
+	uint32_t blocked_revision;
 
 	// Last rendered summary, so an idle window does not repaint identical strings
 	wchar_t last_stats[SETTINGS_STATS_SIZE];

@@ -66,6 +66,9 @@
     <ClCompile Include="src\core\settings.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\core\settings_mirror.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\core\signal_ring.c">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -192,6 +195,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\core\settings.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\settings_mirror.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\core\signal_ring.h">

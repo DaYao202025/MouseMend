@@ -93,7 +93,6 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_ALWAYS_ON_TOP] = L"Always on top",
 	[STR_EGG_HINT] = L"Right-click here",
 	[STR_SETTINGS_BUTTON] = L"Settings",
-	[STR_SETTINGS_PENDING] = L"The settings window is not built yet - coming soon.",
 	[STR_LOG_COL_TIME] = L"Time",
 	[STR_LOG_COL_BUTTON] = L"Button",
 	[STR_LOG_COL_GAP] = L"Gap ms",
@@ -222,6 +221,12 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	//
 	// 写什么：用户能感觉到的结果，一个版本一条；内部重构、注释、测试数量不算。
 		L"Only published versions are listed, newest first.\n"
+		L"\n"
+		L"2.7.0  A settings window: everything the tray does, with buttons and feel, the\n"
+		L"       program lists, self-learning with its histogram, and diagnostics.\n"
+		L"       Fixed: a page could hide under the tab strip and the window looked washed out.\n"
+		L"       Fixed: the protection box read on while every button was off.\n"
+		L"       Crisp at 125 and 150 percent display scaling, not a stretched bitmap.\n"
 		L"\n"
 		L"2.5.2  Fixed: two presses in a row could slip past the filter.\n"
 		L"       Fixed: a crash dump kept next to the log was never announced.\n"
@@ -366,6 +371,51 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_SETTINGS_NOTIFY] = L"Say something when a click is blocked",
 	[STR_SETTINGS_LOG] = L"Save blocked clicks to a file",
 	[STR_SETTINGS_OPEN_LOG] = L"Open folder",
+	[STR_SETTINGS_OK] = L"OK",
+	[STR_SETTINGS_CANCEL] = L"Cancel",
+	[STR_SETTINGS_IMMEDIATE] = L"(applies at once)",
+	[STR_SETTINGS_STATUS_CLEAN] = L"No unsaved changes",
+	[STR_SETTINGS_STATUS_DIRTY_FMT] = L"Unsaved: %u",
+	[STR_SETTINGS_STATUS_HINT] = L"Press OK to apply, Cancel to discard",
+	[STR_SETTINGS_STATUS_FAILED] = L"Not saved",
+	[STR_SETTINGS_DISCARD_FMT] = L"Discard %u unsaved change(s)?",
+	[STR_SETTINGS_APPLY_FAILED] = L"Some settings could not be saved and are still marked as unsaved.",
+	[STR_SETTINGS_TRAY_WON] = L"The tray icon changed a setting.\n\nThis window has been closed and the changes made here were not saved.",
+	// "and", not "&": in a tab caption the ampersand is an accelerator marker and
+	// renders as an underline, so "Buttons & feel" came out as "Buttons  feel".
+	[STR_SETTINGS_TAB_THRESHOLDS] = L"Buttons and feel",
+	[STR_SETTINGS_THRESHOLD_HINT] = L"Presses closer together than this are blocked. Lower is stricter.",
+	[STR_SETTINGS_TAB_DIAGNOSTICS] = L"Diagnostics",
+	[STR_DIAGNOSTICS_HOOK_FMT] = L"Windows paused the hook %u time(s); all restored.",
+	[STR_DIAGNOSTICS_UNHANDLED_FMT] = L"%u menu command(s) reached no handler.",
+	[STR_SETTINGS_TAB_LEARNING] = L"Learning",
+	[STR_SETTINGS_PAUSE_CUSTOM] = L"Custom...",
+	[STR_SETTINGS_PAUSE_LEFT_FMT] = L"Pause (%u min left)",
+	[STR_SETTINGS_PRESET_LABEL] = L"Presets",
+	[STR_SETTINGS_PRESET_DEFAULT] = L"Default",
+	[STR_SETTINGS_PRESET_OFFICE] = L"Office",
+	[STR_SETTINGS_PRESET_STRICT] = L"Gaming",
+	[STR_LEARNING_SAMPLES_FMT] = L"Samples %u (chatter %u / clicks %u)",
+	[STR_LEARNING_VALUES_FMT] = L"Current %s, suggested %s",
+	[STR_LEARNING_NO_ADVICE] = L"Not enough samples yet",
+	[STR_LEARNING_CHART_CHATTER] = L"Chatter - the press before it lasted under 12 ms",
+	[STR_LEARNING_CHART_CLICK] = L"Clicks - the press before it was held by a hand",
+	[STR_LEARNING_SHADOW_FMT] = L"With %s: %u more press(es) blocked, %u kept",
+	[STR_LEARNING_CLEAR] = L"Clear learning data",
+	[STR_CONFIRM_CLEAR_LEARNING] = L"Delete every self-learning sample?\n\nThey are the only evidence behind the suggestion, and this cannot be undone.",
+
+	[STR_SETTINGS_TAB_WHITELIST] = L"White list",
+	[STR_SETTINGS_TAB_BLACKLIST] = L"Black list",
+	[STR_CONTEXT_MODE_ALL] = L"Filter every program",
+	[STR_WHITELIST_HINT] = L"Only the programs below are filtered. Everything else is left alone.",
+	[STR_BLACKLIST_HINT] = L"The programs below are never filtered.",
+	[STR_CONTEXT_ADD_CURRENT] = L"Add current program",
+	[STR_CONTEXT_ADD_CURRENT_FMT] = L"Add %s",
+	[STR_CONTEXT_REMOVE] = L"Remove",
+	[STR_CONTEXT_IN_LIST] = L"in this list",
+	[STR_CONTEXT_NOT_IN_LIST] = L"not in this list",
+	[STR_CONTEXT_FOREGROUND_FMT] = L"Current program: %s (%s)",
+	[STR_CONTEXT_FOREGROUND_UNKNOWN] = L"Current program: unknown - switch to it once and come back.",
 };
 
 // Simplified Chinese strings
@@ -453,7 +503,6 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_ALWAYS_ON_TOP] = L"窗口置顶",
 	[STR_EGG_HINT] = L"右键试试",
 	[STR_SETTINGS_BUTTON] = L"设置",
-	[STR_SETTINGS_PENDING] = L"设置窗体完善中，敬请期待！",
 	[STR_LOG_COL_TIME] = L"时间",
 	[STR_LOG_COL_BUTTON] = L"按键",
 	[STR_LOG_COL_GAP] = L"间隔ms",
@@ -565,6 +614,12 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_VERSION_NOTES] = L"版本说明",
 	[STR_VERSION_NOTES_TITLE] = L"每个版本修了什么。",
 		L"只列公开发布过的版本，新的在上面。\n"
+		L"\n"
+		L"2.7.0  新增设置窗体：托盘里能做的每一项这里都有 —— 阈值与手感、白/黑名单、\n"
+		L"       自学习直方图、诊断，都带按钮与状态提示。\n"
+		L"       修复：页面被页签遮住，整页看上去发白。\n"
+		L"       修复：每个按键都关掉时仍显示「防护中」。\n"
+		L"       显示缩放 125 与 150 两档下不再被位图拉伸，字是清的。\n"
 		L"\n"
 		L"2.5.2  修复：连续两次按下会漏拦，过滤器在最该生效时失效。\n"
 		L"       修复：崩溃转储放在日志目录里时，没人告诉你它在。\n"
@@ -704,6 +759,49 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_SETTINGS_NOTIFY] = L"拦截时提示一下",
 	[STR_SETTINGS_LOG] = L"把拦截记录保存成文件",
 	[STR_SETTINGS_OPEN_LOG] = L"打开文件夹",
+	[STR_SETTINGS_OK] = L"确定",
+	[STR_SETTINGS_CANCEL] = L"取消",
+	[STR_SETTINGS_IMMEDIATE] = L"（立即生效）",
+	[STR_SETTINGS_STATUS_CLEAN] = L"没有未应用的更改",
+	[STR_SETTINGS_STATUS_DIRTY_FMT] = L"未应用：%u 项",
+	[STR_SETTINGS_STATUS_HINT] = L"按「确定」生效，按「取消」放弃",
+	[STR_SETTINGS_STATUS_FAILED] = L"未保存成功",
+	[STR_SETTINGS_DISCARD_FMT] = L"放弃 %u 项未应用的修改？",
+	[STR_SETTINGS_APPLY_FAILED] = L"有设置没能保存成功，仍标记为未应用。",
+	[STR_SETTINGS_TRAY_WON] = L"托盘图标里修改了设置。\n\n设置窗口已关闭，这里未保存的修改已丢弃。",
+	[STR_SETTINGS_TAB_THRESHOLDS] = L"阈值与手感",
+	[STR_SETTINGS_THRESHOLD_HINT] = L"两次按下的间隔小于这个值就会被挡下，数值越小越严格。",
+	[STR_SETTINGS_TAB_DIAGNOSTICS] = L"诊断",
+	[STR_DIAGNOSTICS_HOOK_FMT] = L"钩子被系统打断 %u 次，均已自动恢复。",
+	[STR_DIAGNOSTICS_UNHANDLED_FMT] = L"有 %u 条菜单命令没有处理者。",
+	[STR_SETTINGS_TAB_LEARNING] = L"自学习",
+	[STR_SETTINGS_PAUSE_CUSTOM] = L"自定义…",
+	[STR_SETTINGS_PAUSE_LEFT_FMT] = L"暂停（剩余 %u 分钟）",
+	[STR_SETTINGS_PRESET_LABEL] = L"预设",
+	[STR_SETTINGS_PRESET_DEFAULT] = L"默认",
+	[STR_SETTINGS_PRESET_OFFICE] = L"办公",
+	[STR_SETTINGS_PRESET_STRICT] = L"游戏",
+	[STR_LEARNING_SAMPLES_FMT] = L"样本 %u（弹跳 %u / 人手 %u）",
+	[STR_LEARNING_VALUES_FMT] = L"当前 %s，建议 %s",
+	[STR_LEARNING_NO_ADVICE] = L"样本还不足以给出建议",
+	[STR_LEARNING_CHART_CHATTER] = L"弹跳：上一次按下不到 12ms",
+	[STR_LEARNING_CHART_CLICK] = L"人手：上一次按下由手按住",
+	[STR_LEARNING_SHADOW_FMT] = L"若采用 %s：会多挡 %u 次、少挡 %u 次",
+	[STR_LEARNING_CLEAR] = L"清空学习数据",
+	[STR_CONFIRM_CLEAR_LEARNING] = L"要删除全部自学习样本吗？\n\n它们是这条建议的唯一依据，删除后无法恢复。",
+
+	[STR_SETTINGS_TAB_WHITELIST] = L"白名单",
+	[STR_SETTINGS_TAB_BLACKLIST] = L"黑名单",
+	[STR_CONTEXT_MODE_ALL] = L"所有程序都拦截",
+	[STR_WHITELIST_HINT] = L"只有下面这些程序会被拦截，其它程序一律不拦。",
+	[STR_BLACKLIST_HINT] = L"下面这些程序不会被拦截。",
+	[STR_CONTEXT_ADD_CURRENT] = L"添加当前程序",
+	[STR_CONTEXT_ADD_CURRENT_FMT] = L"添加 %s",
+	[STR_CONTEXT_REMOVE] = L"移除",
+	[STR_CONTEXT_IN_LIST] = L"已在本名单",
+	[STR_CONTEXT_NOT_IN_LIST] = L"不在本名单",
+	[STR_CONTEXT_FOREGROUND_FMT] = L"当前程序：%s（%s）",
+	[STR_CONTEXT_FOREGROUND_UNKNOWN] = L"当前程序：未知（先切到那个程序再回来）",
 };
 
 // Button names, indexed by MouseButton
@@ -1000,6 +1098,44 @@ const wchar_t *lang_format_blocked_button(wchar_t *buffer, size_t buffer_count,
 	buffer[0] = L'\0';
 	StringCchPrintfW(buffer, buffer_count, lang_str(STR_BLOCKED_BUTTON_FMT),
 					 lang_button_name(button), blocks);
+
+	return buffer;
+}
+
+// "Add chrome.exe", or the bare label when there is no program to name
+const wchar_t *lang_format_add_current(wchar_t *buffer, size_t buffer_count,
+									   const wchar_t *name, bool known)
+{
+	if (!buffer || buffer_count == 0)
+		return L"";
+
+	buffer[0] = L'\0';
+
+	if (!known || !name || !name[0])
+		StringCchCopyW(buffer, buffer_count, lang_str(STR_CONTEXT_ADD_CURRENT));
+	else
+		StringCchPrintfW(buffer, buffer_count, lang_str(STR_CONTEXT_ADD_CURRENT_FMT), name);
+
+	return buffer;
+}
+
+// "Current program: chrome.exe (not in this list)", or the unknown sentence
+const wchar_t *lang_format_current_program(wchar_t *buffer, size_t buffer_count,
+										   const wchar_t *name, bool known, bool listed)
+{
+	if (!buffer || buffer_count == 0)
+		return L"";
+
+	buffer[0] = L'\0';
+
+	if (!known || !name || !name[0])
+	{
+		StringCchCopyW(buffer, buffer_count, lang_str(STR_CONTEXT_FOREGROUND_UNKNOWN));
+		return buffer;
+	}
+
+	StringCchPrintfW(buffer, buffer_count, lang_str(STR_CONTEXT_FOREGROUND_FMT), name,
+					 lang_str(listed ? STR_CONTEXT_IN_LIST : STR_CONTEXT_NOT_IN_LIST));
 
 	return buffer;
 }

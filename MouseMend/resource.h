@@ -57,12 +57,30 @@
 
 // Settings window (2.6.0). Numbered above the check-up window's range so a
 // future control can be added to either without a collision.
+//
+// Control ids and menu command ids share one namespace in WM_COMMAND, and the
+// command ids are WM_USER + n (1024 + n), so the two ranges DO overlap:
+// IDM_RESTORE_DEFAULTS is 1104, exactly IDC_SETTINGS_CANCEL. That collision cost
+// a silent "the window closed when I pressed restore defaults". The shell
+// therefore takes immediate commands through WM_SETTINGS_APPLY_COMMAND instead of
+// WM_COMMAND, and any new page must do the same - never post a raw IDM_* id to a
+// window that has controls.
 #define IDD_SETTINGS_MAIN               110
 #define IDD_PAGE_GENERAL                111
+#define IDD_PAGE_THRESHOLDS             112
+#define IDD_PAGE_DIAGNOSTICS            113
+// One template, two pages: the white list and the black list differ in which
+// ContextMode they show and in one line of text, so they share a dialog rather
+// than two files that would drift apart.
+#define IDD_PAGE_CONTEXT                114
+#define IDD_PAGE_LEARNING               115
 
 #define IDC_SETTINGS_TAB                1100
 #define IDC_SETTINGS_ABOUT              1101
 #define IDC_SETTINGS_CLOSE              1102
+#define IDC_SETTINGS_OK                 1103
+#define IDC_SETTINGS_CANCEL             1104
+#define IDC_SETTINGS_STATUS             1105
 
 #define IDC_G_ENABLE                    1120
 #define IDC_G_PAUSE_LABEL               1121
@@ -74,6 +92,67 @@
 #define IDC_G_NOTIFY                    1127
 #define IDC_G_LOG                       1128
 #define IDC_G_OPEN_LOG                  1129
+
+// Thresholds page: one block of five controls per button.
+//
+// The rows are BASE + (int)MouseButton, and the .rc spells the resulting numbers
+// out as literals because a dialog resource cannot do arithmetic. Keep the two in
+// step: the enum order is never reordered (mouse_hook.h), so 1210..1216 is
+// left, right, middle, side 1, side 2, wheel, horizontal wheel.
+#define IDC_T_MON_BASE                  1210 // checkbox: filter this button
+#define IDC_T_SLIDER_BASE               1230 // trackbar: 1..200 ms
+#define IDC_T_VALUE_BASE                1250 // read-only text: "50 ms"
+#define IDC_T_MINUS_BASE                1270 // -5 ms
+#define IDC_T_PLUS_BASE                 1290 // +5 ms
+
+#define IDC_T_HINT                      1200 // one line: what the number means
+// The three presets the tray offers, as buttons under the seven rows. They fill the
+// draft (the sliders) instead of applying at once: in a window with an OK button, a
+// preset is an edit, and a half-applied preset mixed with a pending draft is exactly
+// the state this window exists to avoid.
+#define IDC_T_PRESET_LABEL              1300
+#define IDC_T_PRESET_DEFAULT            1301
+#define IDC_T_PRESET_OFFICE             1302
+#define IDC_T_PRESET_STRICT             1303
+#define IDC_T_RELEASE_LABEL             1310
+#define IDC_T_RELEASE                   1311
+#define IDC_T_DRAG_LABEL                1312
+#define IDC_T_DRAG                      1313
+#define IDC_T_HYBRID                    1314
+
+// Program list page (white list / black list): the shared mode group, the list and
+// the three actions. The same ids live on both pages on purpose - the page reads
+// one ContextMode from its window data, so a single dialog procedure serves both.
+#define IDC_CX_HINT                     1340
+#define IDC_CX_MODE_ALL                 1341
+#define IDC_CX_MODE_WHITE               1342
+#define IDC_CX_MODE_BLACK               1343
+#define IDC_CX_LIST                     1344
+#define IDC_CX_ADD_CURRENT              1345
+#define IDC_CX_ADD_FILE                 1346
+#define IDC_CX_REMOVE                   1347
+#define IDC_CX_FOREGROUND               1348
+
+// Learning page: the switch, the button picker, the chart and its two actions.
+#define IDC_L_ENABLE                    1360
+#define IDC_L_BUTTON_LABEL              1361 // "button" -- the combo's label
+#define IDC_L_BUTTON                    1362 // which button's histogram is shown
+#define IDC_L_SAMPLES                   1363 // "Samples 214 (chatter 12 / clicks 202)"
+#define IDC_L_VALUES                    1364 // "Current 50 ms, suggested 58 ms"
+#define IDC_L_CHART                     1365 // owner-draw: the two histograms
+#define IDC_L_CHATTER                   1366 // legend line for the upper row
+#define IDC_L_CLICKS                    1367 // legend line for the lower row
+#define IDC_L_SHADOW                    1368 // "With 58 ms: 2 more blocked, 0 kept"
+#define IDC_L_ADOPT                     1369
+#define IDC_L_CLEAR                     1370
+
+// Diagnostics page: the summary block, the live log and its two buttons.
+#define IDC_D_STATS                     1320
+#define IDC_D_LOG_HDR                   1321
+#define IDC_D_LOG                       1322
+#define IDC_D_EXPORT                    1323
+#define IDC_D_RESTORE                   1324
+#define IDC_D_RESET_STATS               1325
 
 // Help windows
 #define IDC_VERSION_NOTES               1039

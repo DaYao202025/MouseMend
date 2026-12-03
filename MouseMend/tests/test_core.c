@@ -22,6 +22,8 @@
 #include "../src/core/command_classify.h"
 #include "../src/core/app_capabilities.h"
 #include "../src/core/context_filter.h"
+#include "../src/core/settings_mirror.h"
+#include "../src/ui/chart.h"
 #include "../src/core/learning_service.h"
 #include "../src/core/status_notice.h"
 #include "../src/ui/language.h"
@@ -1654,8 +1656,9 @@ static void test_event_history_revision(void)
 	CHECK(event_history_try_copy(&history, out, ARRAYSIZE(out), &count) == true);
 	CHECK(count == 0);
 
-	// A ring that was never initialised cannot be copied from, and says so
-	EventHistory broken;
+	// A ring that was never initialised cannot be copied from, and says so.
+	// static: the ring is ~41 KB with 256 slots, which is C6262 on the stack.
+	static EventHistory broken;
 	memset(&broken, 0, sizeof(broken));
 	CHECK(event_history_try_copy(&broken, out, ARRAYSIZE(out), &count) == false);
 	CHECK(count == 0);
@@ -2498,6 +2501,48 @@ static void test_learning(void)
 
 		CHECK(learning_advice_visible_count(NULL) == 0);
 	}
+
+	// The distribution the learning page's screenshot is built from
+	// (doc/tmp/tmp_seed_profile.ps1): chatter from 4 to 48 ms, clicks from 140 to
+	// 200 ms, against the default 50 ms.
+	//
+	// The expected answer is 55, and both caps are visible in it:
+	//   chatter tail 48 + margin 7 = 55       -> what the switch would allow
+	//   40% of the 140 ms click floor = 56    -> what the hand would allow
+	//   50 + 50% = 75                         -> how far one step may move
+	// The smallest of the three is what comes out, and it is why the seeded
+	// distribution uses a 140 ms click floor rather than a 92 ms one: with 92 the
+	// hand cap is 36, below the current 50, and there would be no suggestion at all
+	// - which is the honest answer, and also a chart with no marker to look at.
+	signal_ring_reset(&ring, MOUSE_BUTTON_LEFT);
+
+	static const uint32_t seed_chatter[][2] = {
+		{4, 6},	 {6, 9},   {8, 12}, {10, 14}, {12, 16}, {15, 15}, {18, 13}, {22, 11},
+		{26, 9}, {30, 7},  {34, 5}, {38, 4},  {42, 3},  {45, 2},  {48, 2}};
+
+	for (int i = 0; i < (int)(sizeof(seed_chatter) / sizeof(seed_chatter[0])); i++)
+	{
+		for (uint32_t k = 0; k < seed_chatter[i][1]; k++)
+			signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, seed_chatter[i][0],
+									  SIGNAL_CLASS_CHATTER, true);
+	}
+
+	static const uint32_t seed_clicks[][2] = {{140, 3}, {148, 5}, {156, 7},  {164, 9},
+											  {172, 11}, {178, 10}, {184, 8}, {190, 7},
+											  {196, 6}, {200, 5}};
+
+	for (int i = 0; i < (int)(sizeof(seed_clicks) / sizeof(seed_clicks[0])); i++)
+	{
+		for (uint32_t k = 0; k < seed_clicks[i][1]; k++)
+			signal_ring_note_interval(&ring, MOUSE_BUTTON_LEFT, seed_clicks[i][0],
+									  SIGNAL_CLASS_CLICK, false);
+	}
+
+	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 50, NULL) == 55);
+
+	// ... and the same samples are silent against a threshold that already covers
+	// them, which is what stops the advice from coming back after it is adopted.
+	CHECK(learning_suggest_threshold(&ring, MOUSE_BUTTON_LEFT, 55, NULL) == 0);
 }
 
 static void test_context_filter(void)
@@ -3570,6 +3615,534 @@ static void test_hang_watchdog(void)
 	CHECK(hang_watchdog_judge(0, 1000, false) == HANG_JUDGE_JUMP);
 }
 
+// The settings window throws away unsaved edits and closes itself when a
+// setting changed somewhere else. That decision is one comparison of two
+// mirrors, which is why it lives in core rather than in the dialog file: it is
+// destructive, so it gets assertions instead of a comment.
+static void test_settings_mirror(void)
+{
+	// SettingsMirror holds a ContextPolicy (~65 KB), so two of them on the stack
+	// is a C6262 under /analyze. Static, and reset at the top of every case.
+	static SettingsMirror a;
+	static SettingsMirror b;
+
+	ZeroMemory(&a, sizeof(a));
+	ZeroMemory(&b, sizeof(b));
+
+	// Two copies of the same state agree
+	CHECK(settings_mirror_same_settings(&a, &b));
+
+	// No mirror at all is never "the same settings": the caller has nothing to
+	// compare, and answering true would let a failed collection pass as "no edit".
+	CHECK(!settings_mirror_same_settings(NULL, &b));
+	CHECK(!settings_mirror_same_settings(&a, NULL));
+
+	// Whatever is not a setting must not read as an edit. Hook health is the one
+	// that matters: the watchdog reinstalls the hook and flips this field for a
+	// fraction of a second, and a window holding a draft used to be closed - with
+	// the edits dropped - because of it.
+	a.snapshot.hook_active = true;
+	CHECK(settings_mirror_same_settings(&a, &b));
+	a.snapshot.hook_active = false;
+
+	// Counters move on their own all the time
+	a.snapshot.total_blocks = 41;
+	a.snapshot.hook_events = 900;
+	a.snapshot.hook_recoveries = 2;
+	a.snapshot.context_pause_left_ms = 5000;
+	CHECK(settings_mirror_same_settings(&a, &b));
+	ZeroMemory(&a, sizeof(a));
+
+	// Advice is recomputed by the learning thread, not edited
+	a.advice.suggested_ms[0] = 58;
+	a.advice.samples[0] = 214;
+	CHECK(settings_mirror_same_settings(&a, &b));
+
+	// Pausing is an action, not an edit: pausing from the tray must not close a
+	// window that holds a draft.
+	a.paused = true;
+	CHECK(settings_mirror_same_settings(&a, &b));
+	ZeroMemory(&a, sizeof(a));
+
+	// Every real setting, one at a time
+	a.autostart = true;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.autostart = false;
+
+	// LANG_EN is 0, i.e. the zero-filled value, so the *other* language is what
+	// makes the two differ. Getting this backwards is how the first version of
+	// this assertion would have tested nothing.
+	a.prefs.language = LANG_ZH_CN;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.prefs.language = LANG_EN;
+	CHECK(settings_mirror_same_settings(&a, &b));
+
+	a.prefs.notify_blocks = true;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.prefs.notify_blocks = false;
+
+	a.prefs.log_blocks = true;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.prefs.log_blocks = false;
+
+	a.prefs.learning_enabled = true;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.prefs.learning_enabled = false;
+
+	a.prefs.open_window_on_start = true;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.prefs.open_window_on_start = false;
+
+	a.prefs.intro_shown = true;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.prefs.intro_shown = false;
+
+	a.snapshot.hybrid = true;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.snapshot.hybrid = false;
+
+	a.snapshot.release_delay_ms = 20;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.snapshot.release_delay_ms = 0;
+
+	a.snapshot.drag_distance_px = 8;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.snapshot.drag_distance_px = 0;
+
+	// Per button settings, first and last button: a comparison that only looked
+	// at the first one would pass every case above and still lose edits.
+	a.snapshot.thresholds[0] = 50;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.snapshot.thresholds[0] = 0;
+
+	a.snapshot.thresholds[MOUSE_BUTTON_COUNT - 1] = 50;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.snapshot.thresholds[MOUSE_BUTTON_COUNT - 1] = 0;
+
+	a.snapshot.monitored[0] = true;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.snapshot.monitored[0] = false;
+
+	a.snapshot.monitored[MOUSE_BUTTON_COUNT - 1] = true;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.snapshot.monitored[MOUSE_BUTTON_COUNT - 1] = false;
+
+	CHECK(settings_mirror_same_settings(&a, &b));
+
+	// The program lists: the mode and the entries are settings
+	a.policy.mode = CONTEXT_MODE_WHITELIST;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	b.policy.mode = CONTEXT_MODE_WHITELIST;
+	CHECK(settings_mirror_same_settings(&a, &b));
+
+	// The program in front is rewritten by the context poller every 300 ms. If it
+	// counted, every window the user switched to would look like an edit and close
+	// a window that is holding a draft.
+	wcscpy_s(a.policy.recent_path, ARRAYSIZE(a.policy.recent_path), L"C:\\Apps\\editor.exe");
+	wcscpy_s(a.policy.recent_name, ARRAYSIZE(a.policy.recent_name), L"editor.exe");
+	CHECK(settings_mirror_same_settings(&a, &b));
+
+	// One entry, on one side only
+	wcscpy_s(a.policy.whitelist.paths[0], CONTEXT_PATH_CHARS, L"C:\\Apps\\editor.exe");
+	a.policy.whitelist.count = 1;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+
+	wcscpy_s(b.policy.whitelist.paths[0], CONTEXT_PATH_CHARS, L"C:\\Apps\\editor.exe");
+	b.policy.whitelist.count = 1;
+	CHECK(settings_mirror_same_settings(&a, &b));
+
+	// Order is part of the identity: the window removes an entry by its position,
+	// the same index the tray's submenu uses.
+	wcscpy_s(a.policy.whitelist.paths[1], CONTEXT_PATH_CHARS, L"C:\\Apps\\game.exe");
+	a.policy.whitelist.count = 2;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+
+	wcscpy_s(b.policy.whitelist.paths[1], CONTEXT_PATH_CHARS, L"C:\\Apps\\game.exe");
+	b.policy.whitelist.count = 2;
+	CHECK(settings_mirror_same_settings(&a, &b));
+
+	wchar_t swapped[CONTEXT_PATH_CHARS];
+	wcscpy_s(swapped, ARRAYSIZE(swapped), a.policy.whitelist.paths[0]);
+	wcscpy_s(a.policy.whitelist.paths[0], CONTEXT_PATH_CHARS, a.policy.whitelist.paths[1]);
+	wcscpy_s(a.policy.whitelist.paths[1], CONTEXT_PATH_CHARS, swapped);
+	CHECK(!settings_mirror_same_settings(&a, &b));
+
+	// The other list is compared too
+	b.policy.blacklist.count = 1;
+	wcscpy_s(b.policy.blacklist.paths[0], CONTEXT_PATH_CHARS, L"C:\\Apps\\bad.exe");
+	CHECK(!settings_mirror_same_settings(&a, &b));
+
+	// Back to equal, so the cases below start from the same state on both sides.
+	// Both entries have to be restored: the swap above moved two of them.
+	wcscpy_s(a.policy.whitelist.paths[0], CONTEXT_PATH_CHARS, L"C:\\Apps\\editor.exe");
+	wcscpy_s(a.policy.whitelist.paths[1], CONTEXT_PATH_CHARS, L"C:\\Apps\\game.exe");
+	a.policy.blacklist.count = 1;
+	wcscpy_s(a.policy.blacklist.paths[0], CONTEXT_PATH_CHARS, L"C:\\Apps\\bad.exe");
+	CHECK(settings_mirror_same_settings(&a, &b));
+
+	// "Protection on" means at least one button is filtered. It is not the same
+	// question as "is the hook installed", which is why the window no longer
+	// reads hook_active: with every button off the hook is still there.
+	CHECK(!settings_protection_enabled(&a.snapshot));
+
+	a.snapshot.hook_active = true;
+	CHECK(!settings_protection_enabled(&a.snapshot));
+	a.snapshot.hook_active = false;
+
+	a.snapshot.monitored[3] = true;
+	CHECK(settings_protection_enabled(&a.snapshot));
+
+	for (int button = 0; button < MOUSE_BUTTON_COUNT; button++)
+		a.snapshot.monitored[button] = true;
+
+	CHECK(settings_protection_enabled(&a.snapshot));
+	CHECK(!settings_protection_enabled(NULL));
+
+	ZeroMemory(&a, sizeof(a));
+	ZeroMemory(&b, sizeof(b));
+}
+
+// Line count of a rendered block: one separator per line reached, so the number of
+// lines is one more than this.
+static int count_newlines(const wchar_t *text)
+{
+	int count = 0;
+
+	for (; text && *text; text++)
+	{
+		if (*text == L'\n')
+			count++;
+	}
+
+	return count;
+}
+
+// The blocked group's session reconstruction.
+//
+// This is the part of the check-up window that cannot be eyeballed: it reads a ring
+// that is written by the hook, so a screenshot only shows whatever happened to be
+// there. The three things that can be silently wrong are the session boundary (an
+// event from before the window opened must not appear), the pairing (a press shows
+// once, with its hold time, and never as two rows) and which presses count as rows
+// at all.
+static void test_session_blocked_rows(void)
+{
+	printf("session blocked rows\n");
+
+	static TraceEntry entries[8];
+	ClickRow rows[SETTINGS_LOG_ROWS];
+	SessionStats stats;
+
+	memset(entries, 0, sizeof(entries));
+
+	// entries[] is newest first, which is the order event_history_try_copy gives.
+	// One blocked click: press at 1000, release at 1060, gap 18 ms.
+	entries[1].button = MOUSE_BUTTON_LEFT;
+	entries[1].timestamp = 1000;
+	entries[1].is_down = true;
+	entries[1].decision.blocked = true;
+	entries[1].decision.reason = DEBOUNCE_REASON_BLOCK_THRESHOLD;
+	entries[1].decision.elapsed_ms = 18;
+	entries[1].decision.first_event = false;
+
+	entries[0].button = MOUSE_BUTTON_LEFT;
+	entries[0].timestamp = 1060;
+	entries[0].is_down = false;
+	entries[0].decision.blocked = true;
+	entries[0].decision.reason = DEBOUNCE_REASON_BLOCK_RELEASE;
+
+	uint32_t count = log_session_blocked_rows(entries, 2, 900, rows, ARRAYSIZE(rows), &stats);
+	CHECK(count == 1);
+	CHECK(stats.blocks == 1);
+	CHECK(stats.clicks == 1);
+	CHECK(stats.gap_samples == 1);
+	CHECK(stats.gap_min_ms == 18 && stats.gap_max_ms == 18 && stats.gap_sum_ms == 18);
+	CHECK(rows[0].button == MOUSE_BUTTON_LEFT);
+	CHECK(rows[0].hold_ms == 60);   // 1000 -> 1060
+	CHECK(rows[0].gap_ms == 18);	// the number the engine compared
+	CHECK(rows[0].released);
+
+	// The session boundary: the same click one millisecond before the window opened
+	// is not this session, and must not appear anywhere - not as a row and not as a
+	// click in the summary.
+	count = log_session_blocked_rows(entries, 2, 1001, rows, ARRAYSIZE(rows), &stats);
+	CHECK(count == 0);
+	CHECK(stats.blocks == 0 && stats.clicks == 0);
+
+	// An entry exactly at the start tick is included: the boundary is inclusive, or
+	// a click made at the instant the window opened would be lost.
+	count = log_session_blocked_rows(entries, 2, 1000, rows, ARRAYSIZE(rows), &stats);
+	CHECK(count == 1);
+	CHECK(stats.blocks == 1);
+
+	// A delivered press: counted as a click, never as a row. It is the denominator of
+	// the summary sentence and nothing else.
+	memset(entries, 0, sizeof(entries));
+	entries[1].button = MOUSE_BUTTON_RIGHT;
+	entries[1].timestamp = 2000;
+	entries[1].is_down = true;
+	entries[1].decision.elapsed_ms = 40;
+	entries[1].decision.near_miss = true;
+	entries[0].button = MOUSE_BUTTON_RIGHT;
+	entries[0].timestamp = 2030;
+	entries[0].is_down = false;
+
+	count = log_session_blocked_rows(entries, 2, 1900, rows, ARRAYSIZE(rows), &stats);
+	CHECK(count == 0);
+	CHECK(stats.blocks == 0);
+	CHECK(stats.clicks == 1);
+	CHECK(stats.near_misses == 1);
+	CHECK(stats.gap_samples == 1);
+
+	// A blocked press whose release was swallowed: one row, marked incomplete, and
+	// still a block - the count and the list have to agree about that too.
+	memset(entries, 0, sizeof(entries));
+	entries[0].button = MOUSE_BUTTON_LEFT;
+	entries[0].timestamp = 3000;
+	entries[0].is_down = true;
+	entries[0].decision.blocked = true;
+	entries[0].decision.reason = DEBOUNCE_REASON_BLOCK_THRESHOLD;
+
+	count = log_session_blocked_rows(entries, 1, 2900, rows, ARRAYSIZE(rows), &stats);
+	CHECK(count == 1);
+	CHECK(!rows[0].released);
+	CHECK(rows[0].expired);
+	CHECK(stats.blocks == 1);
+
+	// Two presses with no release between them: the first is reported as incomplete
+	// and replaced, so the pane never shows one row per physical contact.
+	memset(entries, 0, sizeof(entries));
+	entries[1].button = MOUSE_BUTTON_LEFT;
+	entries[1].timestamp = 4000;
+	entries[1].is_down = true;
+	entries[1].decision.blocked = true;
+	entries[1].decision.reason = DEBOUNCE_REASON_BLOCK_THRESHOLD;
+	entries[0].button = MOUSE_BUTTON_LEFT;
+	entries[0].timestamp = 4005;
+	entries[0].is_down = true;
+	entries[0].decision.blocked = true;
+	entries[0].decision.reason = DEBOUNCE_REASON_BLOCK_THRESHOLD;
+
+	count = log_session_blocked_rows(entries, 2, 3900, rows, ARRAYSIZE(rows), &stats);
+	CHECK(count == 2);
+	CHECK(stats.blocks == 2);
+	CHECK(rows[0].down_tick == 4005); // newest first
+	CHECK(rows[1].down_tick == 4000);
+	CHECK(rows[0].expired && rows[1].expired);
+
+	// A wheel reversal is a block with no press and no release: one row, and it must
+	// not enter the click rhythm (a slow wheel would hide a real double click).
+	memset(entries, 0, sizeof(entries));
+	entries[0].button = MOUSE_BUTTON_WHEEL;
+	entries[0].timestamp = 5000;
+	entries[0].decision.blocked = true;
+	entries[0].decision.reason = DEBOUNCE_REASON_BLOCK_WHEEL_REVERSAL;
+	entries[0].decision.elapsed_ms = 25;
+
+	count = log_session_blocked_rows(entries, 1, 4900, rows, ARRAYSIZE(rows), &stats);
+	CHECK(count == 1);
+	CHECK(rows[0].released);
+	CHECK(stats.blocks == 1);
+	CHECK(stats.clicks == 1);
+	CHECK(stats.gap_samples == 0);
+
+	// Capacity is respected from the newest end, and the statistics still describe
+	// every press rather than only the ones that fitted.
+	memset(entries, 0, sizeof(entries));
+	for (int i = 0; i < 8; i++)
+	{
+		entries[i].button = MOUSE_BUTTON_LEFT;
+		entries[i].timestamp = 6000 + (uint64_t)(7 - i) * 10;
+		entries[i].is_down = (i % 2) == 0;
+		entries[i].decision.blocked = true;
+		entries[i].decision.reason = entries[i].is_down ? DEBOUNCE_REASON_BLOCK_THRESHOLD
+														: DEBOUNCE_REASON_BLOCK_RELEASE;
+	}
+
+	count = log_session_blocked_rows(entries, 8, 5900, rows, 2, &stats);
+	CHECK(count == 2);
+	CHECK(stats.blocks == 4);
+
+	// Defensive: no source, no destination, no stats
+	CHECK(log_session_blocked_rows(NULL, 8, 0, rows, ARRAYSIZE(rows), &stats) == 0);
+	CHECK(stats.blocks == 0 && stats.clicks == 0);
+	CHECK(log_session_blocked_rows(entries, 0, 0, rows, ARRAYSIZE(rows), &stats) == 0);
+	count = log_session_blocked_rows(entries, 8, 5900, NULL, 0, &stats);
+	CHECK(count == 0);
+	CHECK(stats.blocks == 4); // the summary still counts; there is just nowhere to show rows
+	CHECK(log_session_blocked_rows(entries, 8, 5900, rows, ARRAYSIZE(rows), NULL) == 4);
+}
+
+// The learning page's chart arithmetic.
+//
+// Three things can be silently wrong in a chart: the scale it is drawn against, the
+// height a value gets, and where a bucket lands on the axis. All three are pure
+// functions, so they are asserted here instead of being eyeballed in a screenshot.
+static void test_chart_math(void)
+{
+	printf("chart math\n");
+
+	// "Nice" ceilings: 1, 2 or 5 times a power of ten
+	CHECK(chart_nice_ceiling(0) == 1);
+	CHECK(chart_nice_ceiling(1) == 1);
+	CHECK(chart_nice_ceiling(2) == 2);
+	CHECK(chart_nice_ceiling(3) == 5);
+	CHECK(chart_nice_ceiling(5) == 5);
+	CHECK(chart_nice_ceiling(6) == 10);
+	CHECK(chart_nice_ceiling(12) == 20);
+	CHECK(chart_nice_ceiling(37) == 50);
+	CHECK(chart_nice_ceiling(60) == 100);
+	CHECK(chart_nice_ceiling(214) == 500);
+
+	// ... and never below the value they have to cover, which is the one property a
+	// scale must have or the tallest bar would be clipped
+	static const uint32_t values[] = {1, 3, 9, 10, 11, 19, 21, 49, 51, 99, 101, 199, 201,
+									  499, 501, 999, 1001, 4321};
+	for (int i = 0; i < (int)(sizeof(values) / sizeof(values[0])); i++)
+		CHECK(chart_nice_ceiling(values[i]) >= values[i]);
+
+	// Zero samples draw nothing: a floored one-pixel bar would be data that is not there
+	CHECK(chart_bar_height(0, 60, 36) == 0);
+	CHECK(chart_bar_height(1, 60, 36) == 1);
+	CHECK(chart_bar_height(30, 60, 36) == 18);
+	CHECK(chart_bar_height(60, 60, 36) == 36);
+	CHECK(chart_bar_height(200, 60, 36) == 36); // clamped, never taller than the row
+	CHECK(chart_bar_height(5, 0, 36) == 0);		// no scale
+	CHECK(chart_bar_height(5, 60, 0) == 0);		// no height
+
+	// The axis: 1 ms on the left edge, 200 ms inside the width, everything else clamped
+	CHECK(chart_x_for_ms(1, 1, 200, 336) == 0);
+	CHECK(chart_x_for_ms(200, 1, 200, 336) < 336);
+	// Out-of-range values land exactly where the axis ends, compared against the
+	// endpoint rather than a literal: the arithmetic is not the point, the clamp is.
+	CHECK(chart_x_for_ms(0, 1, 200, 336) == chart_x_for_ms(1, 1, 200, 336));
+	CHECK(chart_x_for_ms(999, 1, 200, 336) == chart_x_for_ms(200, 1, 200, 336));
+	CHECK(chart_x_for_ms(100, 1, 200, 336) == (int)((100u - 1u) * 336u / 200u));
+	CHECK(chart_x_for_ms(100, 1, 200, 0) == 0);
+	CHECK(chart_x_for_ms(100, 10, 10, 100) == 0);
+}
+
+// The two texts on the program-list pages that depend on "the current program".
+//
+// This is the answer to a question a user asks immediately: which program is that
+// button about? It is "the last window that was in front that was not ours", so the
+// three states - unknown, known and not listed, known and listed - must all read
+// correctly, and "unknown" must never degenerate into naming an empty program.
+static void test_context_list_texts(void)
+{
+	printf("program list texts\n");
+
+	wchar_t text[256];
+	wchar_t listed[256];
+	const Language saved = language_get();
+
+	for (int language = 0; language < LANG_COUNT; language++)
+	{
+		language_set((Language)language);
+
+		// Nothing recorded yet: the bare label, not "Add "
+		lang_format_add_current(text, ARRAYSIZE(text), L"", false);
+		CHECK(wcscmp(text, lang_str(STR_CONTEXT_ADD_CURRENT)) == 0);
+
+		// A known program: the label carries its name
+		lang_format_add_current(text, ARRAYSIZE(text), L"chrome.exe", true);
+		CHECK(wcsstr(text, L"chrome.exe") != NULL);
+		CHECK(wcscmp(text, lang_str(STR_CONTEXT_ADD_CURRENT)) != 0);
+
+		// Unknown: the line says so instead of naming a program that is not there
+		lang_format_current_program(text, ARRAYSIZE(text), L"", false, false);
+		CHECK(wcscmp(text, lang_str(STR_CONTEXT_FOREGROUND_UNKNOWN)) == 0);
+
+		// Known and not in this list
+		lang_format_current_program(text, ARRAYSIZE(text), L"chrome.exe", true, false);
+		CHECK(wcsstr(text, L"chrome.exe") != NULL);
+		CHECK(wcsstr(text, lang_str(STR_CONTEXT_NOT_IN_LIST)) != NULL);
+
+		// Known and in this list - and the two states are different sentences
+		lang_format_current_program(listed, ARRAYSIZE(listed), L"chrome.exe", true, true);
+		CHECK(wcsstr(listed, L"chrome.exe") != NULL);
+		CHECK(wcsstr(listed, lang_str(STR_CONTEXT_IN_LIST)) != NULL);
+		CHECK(wcscmp(listed, text) != 0);
+
+		// "known" with no name is still the unknown case, not "()" with a hole in it
+		lang_format_add_current(text, ARRAYSIZE(text), NULL, true);
+		CHECK(wcscmp(text, lang_str(STR_CONTEXT_ADD_CURRENT)) == 0);
+		lang_format_current_program(text, ARRAYSIZE(text), NULL, true, false);
+		CHECK(wcscmp(text, lang_str(STR_CONTEXT_FOREGROUND_UNKNOWN)) == 0);
+
+		// No destination: nothing written, nothing crashes
+		CHECK(wcscmp(lang_format_add_current(NULL, 0, L"chrome.exe", true), L"") == 0);
+		CHECK(wcscmp(lang_format_current_program(NULL, 0, L"chrome.exe", true, true), L"") == 0);
+	}
+
+	language_set(saved);
+}
+
+// The diagnostics page's summary: which lines appear, and which must not.
+//
+// The page itself is a dialog and cannot be tested here, but the block of text it
+// shows is pure formatting - and it carries two rules worth pinning down: a healthy
+// mouse gets the "nothing blocked is normal" sentence instead of a wall of zeroes,
+// and the two failure counters stay silent at zero.
+static void test_diagnostics_summary(void)
+{
+	printf("diagnostics summary\n");
+
+	// AppSnapshot carries a 1024 character log directory: too big for the stack.
+	static AppSnapshot snapshot;
+	wchar_t text[1024];
+	const Language saved = language_get();
+
+	for (int language = 0; language < LANG_COUNT; language++)
+	{
+		language_set((Language)language);
+		memset(&snapshot, 0, sizeof(snapshot));
+
+		// Nothing blocked, nothing interrupted
+		log_format_diagnostics_summary(&snapshot, text, ARRAYSIZE(text));
+		CHECK(wcsstr(text, lang_str(STR_STATS_EMPTY)) != NULL);
+		CHECK(wcsstr(text, lang_button_name(MOUSE_BUTTON_LEFT)) == NULL);
+		CHECK(count_newlines(text) == 1);
+
+		// Two buttons with blocks: one line each, no empty-state sentence
+		snapshot.total_blocks = 42;
+		snapshot.blocks[MOUSE_BUTTON_LEFT] = 30;
+		snapshot.blocks[MOUSE_BUTTON_RIGHT] = 12;
+
+		log_format_diagnostics_summary(&snapshot, text, ARRAYSIZE(text));
+		CHECK(wcschr(text, L'4') != NULL);
+		CHECK(wcschr(text, L'3') != NULL);
+		CHECK(wcsstr(text, lang_button_name(MOUSE_BUTTON_LEFT)) != NULL);
+		CHECK(wcsstr(text, lang_button_name(MOUSE_BUTTON_RIGHT)) != NULL);
+		CHECK(wcsstr(text, lang_button_name(MOUSE_BUTTON_MIDDLE)) == NULL);
+		CHECK(wcsstr(text, lang_str(STR_STATS_EMPTY)) == NULL);
+		CHECK(count_newlines(text) == 2);
+
+		// Both counters add their line
+		snapshot.hook_recoveries = 3;
+		snapshot.unhandled_menu_ids = 2;
+
+		log_format_diagnostics_summary(&snapshot, text, ARRAYSIZE(text));
+		CHECK(count_newlines(text) == 4);
+
+		// A short buffer truncates, it does not run over.
+		// Not named "small": rpcndr.h defines that as a macro for char.
+		wchar_t tiny[24];
+		tiny[0] = L'\0';
+		log_format_diagnostics_summary(&snapshot, tiny, ARRAYSIZE(tiny));
+		CHECK(tiny[0] != L'\0');
+		CHECK(wcslen(tiny) < ARRAYSIZE(tiny));
+
+		// Defensive
+		wcscpy_s(text, ARRAYSIZE(text), L"x");
+		log_format_diagnostics_summary(NULL, text, ARRAYSIZE(text));
+		CHECK(text[0] == L'\0');
+		log_format_diagnostics_summary(&snapshot, NULL, 0);
+	}
+
+	language_set(saved);
+}
+
 int main(void)
 {
 	test_menu_id_codec();
@@ -3616,6 +4189,21 @@ int main(void)
 	test_support_report();
 	test_window_layout();
 	test_checkup_formats();
+
+	// 2.6.0 settings window: the rule that decides when a draft is discarded
+	test_settings_mirror();
+
+	// 2.6.0 settings window: the diagnostics page's summary block
+	test_diagnostics_summary();
+
+	// 2.6.1 settings window: "current program" on the two list pages
+	test_context_list_texts();
+
+	// 2.6.2 settings window: the learning page's chart arithmetic
+	test_chart_math();
+
+	// 2.6.x: the check-up window's blocked group (session reconstruction)
+	test_session_blocked_rows();
 
 	printf("\n%d checks, %d failures\n", g_checks, g_failures);
 

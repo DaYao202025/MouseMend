@@ -4,69 +4,116 @@
 #include "../../../menu_ids.h"
 #include "../../../resource.h"
 #include <commctrl.h>
+#include <strsafe.h>
 
-// Everything on this page mirrors a tray menu entry.
+// The 常规 page.
 //
-// The page does not call the engine: each control posts the same IDM_* command the
-// tray posts, to the main window. One handler per setting means the two views
-// cannot disagree about what a setting does - only about whether it is currently
-// shown correctly, which is a display bug and not a behaviour bug.
-static HWND get_target(HWND page)
+// Two kinds of control live here, and the difference is the whole draft model:
+//
+//   * VALUE controls (the checkboxes) only change their own state. Nothing
+//     reaches the program until 确定, so dragging through the window is free -
+//     and 取消 has nothing to undo, which is what makes it safe.
+//
+//   * ACTION controls (pause, language, open the log folder) apply on the spot
+//     and are labelled as such. Deferring them would be meaningless: "open the
+//     folder" has no state to commit, and a language that only changes after
+//     pressing 确定 would leave the dialog contradicted by its own text.
+//
+// A page never calls the engine. It forwards an IDM_* command to the shell, which
+// passes it to the same handler the tray menu uses - one implementation per
+// setting, so the two views cannot disagree about what a setting does.
+
+static HWND command_target(HWND page)
 {
 	return (HWND)GetWindowLongPtrW(page, GWLP_USERDATA);
 }
 
-static void post_command(HWND page, UINT id)
+static void draft_changed(HWND page)
 {
-	HWND target = get_target(page);
+	HWND shell = GetParent(page);
 
-	if (target)
-		PostMessageW(target, WM_COMMAND, MAKEWPARAM(id, 0), 0);
+	if (shell)
+		PostMessageW(shell, WM_SETTINGS_DIRTY, 0, 0);
+}
+
+static bool is_checked(HWND page, int control)
+{
+	return IsDlgButtonChecked(page, control) == BST_CHECKED;
 }
 
 static void set_check(HWND page, int control, bool checked)
 {
-	// Only when it differs. CheckDlgButton on an unchanged button still repaints
-	// it, and this page is refreshed on every state change - including the one a
-	// window activation produces. Fifty needless repaints a minute is a window
-	// that visibly flickers while the user is looking at it.
-	UINT current = IsDlgButtonChecked(page, control);
-
-	if ((current == BST_CHECKED) != checked)
+	// Only when it differs: CheckDlgButton on an unchanged button still repaints,
+	// and this page is refilled on every state change.
+	if (is_checked(page, control) != checked)
 		CheckDlgButton(page, control, checked ? BST_CHECKED : BST_UNCHECKED);
 }
 
-static void set_caption(HWND page, int control, LangStringId id)
+static void set_text(HWND page, int control, const wchar_t *text)
 {
-	const wchar_t *text = lang_str(id);
-
 	if (!text)
 		return;
 
-	wchar_t existing[128];
+	wchar_t existing[160];
 	GetDlgItemTextW(page, control, existing, ARRAYSIZE(existing));
 
-	// Same reason as set_check: SetWindowText on identical text still causes a
-	// repaint, and this runs on every state change.
 	if (wcscmp(existing, text) != 0)
 		SetDlgItemTextW(page, control, text);
 }
 
-// Fill a combo once, at creation. Rebuilding it on every refresh is what made the
-// window flash: CB_RESETCONTENT empties the control, and the following CB_ADDSTRING
-// calls repaint it - so any state change was visible as a blink.
-static void populate_combo(HWND page, int control, const LangStringId *items, int count)
+// Label plus the "applies immediately" marker, for the controls that cannot be
+// drafted.
+static void set_text_immediate_text(HWND page, int control, const wchar_t *label)
 {
-	SendDlgItemMessageW(page, control, CB_RESETCONTENT, 0, 0);
+	wchar_t text[160];
 
-	for (int i = 0; i < count; i++)
-		SendDlgItemMessageW(page, control, CB_ADDSTRING, 0, (LPARAM)lang_str(items[i]));
+	// A translation that outgrew this buffer must not blank the label: dropping the
+	// marker is a smaller lie than showing nothing where the setting's name was.
+	if (FAILED(StringCchPrintfW(text, ARRAYSIZE(text), L"%s %s", label ? label : L"",
+								lang_str(STR_SETTINGS_IMMEDIATE))))
+		StringCchCopyW(text, ARRAYSIZE(text), label ? label : L"");
+
+	set_text(page, control, text);
+}
+
+static void set_text_immediate(HWND page, int control, LangStringId label)
+{
+	set_text_immediate_text(page, control, lang_str(label));
 }
 
 static void select_combo(HWND page, int control, int index)
 {
 	if ((int)SendDlgItemMessageW(page, control, CB_GETCURSEL, 0, 0) != index)
 		SendDlgItemMessageW(page, control, CB_SETCURSEL, (WPARAM)index, 0);
+}
+
+// Which language the combo items were filled in. The list itself is text the
+// *window* owns, so a language change has to rebuild it - the labels around it are
+// retranslated by every load(), and a pause list still offering 不暂停 inside an
+// English window is the same contradiction one level down.
+static Language combo_language;
+
+static void populate_combos(HWND page)
+{
+	// Order matters: the selection is mapped to a command by index in the
+	// CBN_SELCHANGE handler, and "custom" is the last entry.
+	static const LangStringId PAUSE_ITEMS[] = {
+		STR_SETTINGS_PAUSE_OFF,		STR_SETTINGS_PAUSE_5,	 STR_SETTINGS_PAUSE_10,
+		STR_SETTINGS_PAUSE_30,		STR_SETTINGS_PAUSE_CUSTOM};
+
+	combo_language = language_get();
+
+	SendDlgItemMessageW(page, IDC_G_PAUSE, CB_RESETCONTENT, 0, 0);
+
+	for (int i = 0; i < ARRAYSIZE(PAUSE_ITEMS); i++)
+		SendDlgItemMessageW(page, IDC_G_PAUSE, CB_ADDSTRING, 0,
+							(LPARAM)lang_str(PAUSE_ITEMS[i]));
+
+	// Endonyms, and the same two words in both translations: a language menu is
+	// for the person who cannot read the current one.
+	SendDlgItemMessageW(page, IDC_G_LANG, CB_RESETCONTENT, 0, 0);
+	SendDlgItemMessageW(page, IDC_G_LANG, CB_ADDSTRING, 0, (LPARAM)L"中文");
+	SendDlgItemMessageW(page, IDC_G_LANG, CB_ADDSTRING, 0, (LPARAM)L"English");
 }
 
 static INT_PTR CALLBACK general_proc(HWND page, UINT message, WPARAM wParam, LPARAM lParam)
@@ -76,23 +123,13 @@ static INT_PTR CALLBACK general_proc(HWND page, UINT message, WPARAM wParam, LPA
 	switch (message)
 	{
 	case WM_INITDIALOG:
-	{
-		// Filled once. The values are set on every refresh, the item lists are not.
-		static const LangStringId PAUSE_ITEMS[] = {
-			STR_SETTINGS_PAUSE_OFF, STR_SETTINGS_PAUSE_5, STR_SETTINGS_PAUSE_10,
-			STR_SETTINGS_PAUSE_30};
-
-		populate_combo(page, IDC_G_PAUSE, PAUSE_ITEMS, ARRAYSIZE(PAUSE_ITEMS));
-
-		// The language entries are endonyms on purpose: "中文" and "English" are
-		// how a user recognises their own language, and they are the same words in
-		// both translations of this program.
-		SendDlgItemMessageW(page, IDC_G_LANG, CB_RESETCONTENT, 0, 0);
-		SendDlgItemMessageW(page, IDC_G_LANG, CB_ADDSTRING, 0, (LPARAM)L"中文");
-		SendDlgItemMessageW(page, IDC_G_LANG, CB_ADDSTRING, 0, (LPARAM)L"English");
-
+		populate_combos(page);
 		return TRUE;
-	}
+
+	case WM_ERASEBKGND:
+		// Without this the page body keeps the tab control's pixels - see
+		// settings_page_erase_background.
+		return settings_page_erase_background(page, (HDC)wParam) ? TRUE : FALSE;
 
 	case WM_COMMAND:
 	{
@@ -101,51 +138,52 @@ static INT_PTR CALLBACK general_proc(HWND page, UINT message, WPARAM wParam, LPA
 
 		switch (control)
 		{
+		// Value controls: the checkbox already holds the new state, so all that is
+		// left is to tell the shell the draft changed.
 		case IDC_G_ENABLE:
-			post_command(page, IDM_TOGGLE_ENABLE);
-			return TRUE;
-
 		case IDC_G_AUTOSTART:
-			post_command(page, IDM_TOGGLE_AUTOSTART);
-			return TRUE;
-
 		case IDC_G_OPEN_ON_START:
-			post_command(page, IDM_TOGGLE_OPEN_ON_START);
-			return TRUE;
-
 		case IDC_G_NOTIFY:
-			post_command(page, IDM_TOGGLE_NOTIFY);
-			return TRUE;
-
 		case IDC_G_LOG:
-			post_command(page, IDM_TOGGLE_LOG);
+			if (notification == BN_CLICKED)
+				draft_changed(page);
+
 			return TRUE;
 
+		// Actions: nothing to draft.
 		case IDC_G_OPEN_LOG:
-			post_command(page, IDM_OPEN_LOG_FOLDER);
+			settings_shell_apply_now(page, IDM_OPEN_LOG_FOLDER);
 			return TRUE;
 
 		case IDC_G_PAUSE:
 			if (notification == CBN_SELCHANGE)
 			{
-				// The combo lists commands, not states: its first entry means
-				// "resume now", which is also what it shows while paused.
+				// The combo lists commands, never states: with a pause in force the
+				// label says so, and the combo still offers "do not pause" as the way
+				// out. A duration list cannot also display "another 3 minutes".
 				switch (SendDlgItemMessageW(page, IDC_G_PAUSE, CB_GETCURSEL, 0, 0))
 				{
 				case 1:
-					post_command(page, IDM_PAUSE_5);
+					settings_shell_apply_now(page, IDM_PAUSE_5);
 					break;
 				case 2:
-					post_command(page, IDM_PAUSE_10);
+					settings_shell_apply_now(page, IDM_PAUSE_10);
 					break;
 				case 3:
-					post_command(page, IDM_PAUSE_30);
+					settings_shell_apply_now(page, IDM_PAUSE_30);
+					break;
+				case 4:
+					// 1..720 minutes, asked for by the input box the tray already uses.
+					// Without this the window would be the less capable of the two.
+					settings_shell_apply_now(page, IDM_PAUSE_CUSTOM);
 					break;
 				default:
-					post_command(page, IDM_PAUSE_RESUME);
+					settings_shell_apply_now(page, IDM_PAUSE_RESUME);
 					break;
 				}
 
+				// Back to the resting entry: the selection was a command, not a state.
+				select_combo(page, IDC_G_PAUSE, 0);
 				return TRUE;
 			}
 
@@ -155,7 +193,7 @@ static INT_PTR CALLBACK general_proc(HWND page, UINT message, WPARAM wParam, LPA
 			if (notification == CBN_SELCHANGE)
 			{
 				bool english = SendDlgItemMessageW(page, IDC_G_LANG, CB_GETCURSEL, 0, 0) == 1;
-				post_command(page, english ? IDM_LANG_EN : IDM_LANG_ZH);
+				settings_shell_apply_now(page, english ? IDM_LANG_EN : IDM_LANG_ZH);
 				return TRUE;
 			}
 
@@ -171,14 +209,14 @@ static INT_PTR CALLBACK general_proc(HWND page, UINT message, WPARAM wParam, LPA
 	}
 }
 
-HWND page_general_create(HINSTANCE instance, HWND parent, HWND command_target)
+HWND page_general_create(HINSTANCE instance, HWND parent, HWND target)
 {
 	HWND page = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_PAGE_GENERAL), parent,
 								   general_proc, 0);
 
 	if (page)
 	{
-		SetWindowLongPtrW(page, GWLP_USERDATA, (LONG_PTR)command_target);
+		SetWindowLongPtrW(page, GWLP_USERDATA, (LONG_PTR)target);
 		ShowWindow(page, SW_SHOW);
 	}
 
@@ -190,32 +228,51 @@ void page_general_load(HWND page, const SettingsMirror *mirror)
 	if (!page || !mirror)
 		return;
 
-	set_caption(page, IDC_G_ENABLE, STR_SETTINGS_ENABLE);
-	set_caption(page, IDC_G_AUTOSTART, STR_SETTINGS_AUTOSTART);
-	set_caption(page, IDC_G_OPEN_ON_START, STR_SETTINGS_OPEN_ON_START);
-	set_caption(page, IDC_G_NOTIFY, STR_SETTINGS_NOTIFY);
-	set_caption(page, IDC_G_LOG, STR_SETTINGS_LOG);
-	set_caption(page, IDC_G_OPEN_LOG, STR_SETTINGS_OPEN_LOG);
-	set_caption(page, IDC_G_LANG_LABEL, STR_SETTINGS_LANGUAGE);
+	set_text(page, IDC_G_ENABLE, lang_str(STR_SETTINGS_ENABLE));
+	set_text(page, IDC_G_AUTOSTART, lang_str(STR_SETTINGS_AUTOSTART));
+	set_text(page, IDC_G_OPEN_ON_START, lang_str(STR_SETTINGS_OPEN_ON_START));
+	set_text(page, IDC_G_NOTIFY, lang_str(STR_SETTINGS_NOTIFY));
+	set_text(page, IDC_G_LOG, lang_str(STR_SETTINGS_LOG));
 
-	// The pause label carries the state, the combo carries the command: a combo
-	// whose items are durations cannot also show "paused for another 3 minutes"
-	// without inventing an item for every remaining value.
-	if (mirror->paused)
-		SetDlgItemTextW(page, IDC_G_PAUSE_LABEL, lang_str(STR_SETTINGS_PAUSE_PAUSED));
+	// The pause label carries the state; the combo carries the command. Both are
+	// marked, because both apply immediately.
+	//
+	// While paused the label also says how much is left: the combo can only offer
+	// durations ("5 minutes"), never "another 3 minutes", so without this the window
+	// would show a pause in force and no way to tell whether it ends soon.
+	if (mirror->paused && mirror->snapshot.context_pause_left_ms > 0)
+	{
+		const uint32_t left_min = (mirror->snapshot.context_pause_left_ms + 59999u) / 60000u;
+		wchar_t label[128];
+		StringCchPrintfW(label, ARRAYSIZE(label), lang_str(STR_SETTINGS_PAUSE_LEFT_FMT),
+						 (unsigned)left_min);
+		set_text_immediate_text(page, IDC_G_PAUSE_LABEL, label);
+	}
+	else if (mirror->paused)
+	{
+		set_text_immediate(page, IDC_G_PAUSE_LABEL, STR_SETTINGS_PAUSE_PAUSED);
+	}
 	else
-		SetDlgItemTextW(page, IDC_G_PAUSE_LABEL, lang_str(STR_SETTINGS_PAUSE));
+	{
+		set_text_immediate(page, IDC_G_PAUSE_LABEL, STR_SETTINGS_PAUSE);
+	}
 
-	set_check(page, IDC_G_ENABLE, mirror->snapshot.hook_active);
+	set_text_immediate(page, IDC_G_LANG_LABEL, STR_SETTINGS_LANGUAGE);
+	set_text_immediate(page, IDC_G_OPEN_LOG, STR_SETTINGS_OPEN_LOG);
+
+	// "Protection" means "at least one button is being filtered", not "the hook
+	// happens to be installed": with every button disabled the hook is still
+	// there, and showing the box ticked would claim protection the user had
+	// turned off - then commit the opposite of what they clicked.
+	set_check(page, IDC_G_ENABLE, settings_protection_enabled(&mirror->snapshot));
 	set_check(page, IDC_G_AUTOSTART, mirror->autostart);
 	set_check(page, IDC_G_NOTIFY, mirror->prefs.notify_blocks);
 	set_check(page, IDC_G_LOG, mirror->prefs.log_blocks);
-
-	// The child of a disabled parent is meaningless, so it is greyed rather than
-	// hidden: a control that disappears looks like a missing feature, a grey one
-	// looks like a consequence.
 	set_check(page, IDC_G_OPEN_ON_START, mirror->prefs.open_window_on_start);
 
+	// A child of a disabled parent is meaningless, so it is greyed rather than
+	// hidden: a control that disappears looks like a missing feature, a grey one
+	// looks like a consequence.
 	HWND open_on_start = GetDlgItem(page, IDC_G_OPEN_ON_START);
 	if (open_on_start && (IsWindowEnabled(open_on_start) != 0) != mirror->autostart)
 		EnableWindow(open_on_start, mirror->autostart);
@@ -224,8 +281,64 @@ void page_general_load(HWND page, const SettingsMirror *mirror)
 	if (open_log && (IsWindowEnabled(open_log) != 0) != mirror->prefs.log_blocks)
 		EnableWindow(open_log, mirror->prefs.log_blocks);
 
-	// The pause combo shows a command, never a duration: with a pause in force the
-	// label says so, and the combo still offers "do not pause" as the way out.
+	// Rebuild the combo items when the language changed under us; the selection is
+	// re-applied right after, so this cannot show the wrong entry.
+	if (combo_language != language_get())
+		populate_combos(page);
+
 	select_combo(page, IDC_G_PAUSE, 0);
 	select_combo(page, IDC_G_LANG, mirror->prefs.language == LANG_EN ? 1 : 0);
+}
+
+uint32_t page_general_dirty_count(HWND page, const SettingsMirror *baseline)
+{
+	if (!page || !baseline)
+		return 0;
+
+	uint32_t count = 0;
+
+	if (is_checked(page, IDC_G_ENABLE) != settings_protection_enabled(&baseline->snapshot))
+		count++;
+
+	if (is_checked(page, IDC_G_AUTOSTART) != baseline->autostart)
+		count++;
+
+	if (is_checked(page, IDC_G_OPEN_ON_START) != baseline->prefs.open_window_on_start)
+		count++;
+
+	if (is_checked(page, IDC_G_NOTIFY) != baseline->prefs.notify_blocks)
+		count++;
+
+	if (is_checked(page, IDC_G_LOG) != baseline->prefs.log_blocks)
+		count++;
+
+	return count;
+}
+
+void page_general_commit(HWND page, const SettingsMirror *baseline, HWND target)
+{
+	if (!page || !baseline || !target)
+		return;
+
+	// Only the differences. A field the user never touched is not written, which is
+	// what lets a tray change to an untouched field survive this commit.
+	//
+	// SendMessage rather than Post: the shell checks the result immediately after
+	// this returns, and an asynchronous command would report a false failure.
+	// The command behind this checkbox flips every button at once, so it may only
+	// be sent when the aggregate state really differs - see settings_protection_enabled.
+	if (is_checked(page, IDC_G_ENABLE) != settings_protection_enabled(&baseline->snapshot))
+		SendMessageW(target, WM_COMMAND, MAKEWPARAM(IDM_TOGGLE_ENABLE, 0), 0);
+
+	if (is_checked(page, IDC_G_AUTOSTART) != baseline->autostart)
+		SendMessageW(target, WM_COMMAND, MAKEWPARAM(IDM_TOGGLE_AUTOSTART, 0), 0);
+
+	if (is_checked(page, IDC_G_OPEN_ON_START) != baseline->prefs.open_window_on_start)
+		SendMessageW(target, WM_COMMAND, MAKEWPARAM(IDM_TOGGLE_OPEN_ON_START, 0), 0);
+
+	if (is_checked(page, IDC_G_NOTIFY) != baseline->prefs.notify_blocks)
+		SendMessageW(target, WM_COMMAND, MAKEWPARAM(IDM_TOGGLE_NOTIFY, 0), 0);
+
+	if (is_checked(page, IDC_G_LOG) != baseline->prefs.log_blocks)
+		SendMessageW(target, WM_COMMAND, MAKEWPARAM(IDM_TOGGLE_LOG, 0), 0);
 }

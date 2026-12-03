@@ -23,6 +23,8 @@ public static class Native {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hWnd, StringBuilder sb, int max);
     [DllImport("user32.dll", EntryPoint = "PostMessageW")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hDlg, int id);
 
     public static IntPtr Find(uint target, string className) {
         IntPtr found = IntPtr.Zero;
@@ -51,6 +53,22 @@ public static class Native {
         }, IntPtr.Zero);
         return found;
     }
+
+    // A dialog owned by the process that carries this control id - the only way to
+    // tell the main window (1050) from the settings window (1100) when both are
+    // dialogs of the same class. Visible or not: the caller decides.
+    public static IntPtr FindByChildId(uint target, int childId) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (pid != target) return true;
+            var cls = new StringBuilder(256); GetClassNameW(h, cls, 256);
+            if (cls.ToString() != "#32770") return true;
+            if (GetDlgItem(h, childId) == IntPtr.Zero) return true;
+            found = h; return false;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 "@
 
@@ -62,7 +80,8 @@ $IDYES = 6
 $IDM_TOGGLE_ENABLE = $WM_USER + 11
 $IDM_TOGGLE_NOTIFY = $WM_USER + 15
 $IDM_TOGGLE_LOG = $WM_USER + 16
-$IDM_OPEN_SETTINGS = $WM_USER + 17
+$IDM_OPEN_CHECKUP = $WM_USER + 17          # tray: 鼠标体检... -> the check-up window
+$IDM_OPEN_SETTINGS_WINDOW = $WM_USER + 400  # check-up window's 设置 button -> settings
 $IDM_RESTORE_DEFAULTS = $WM_USER + 80
 $IDM_TOGGLE_LEARNING = $WM_USER + 81
 $IDM_LANG_EN = $WM_USER + 50
@@ -230,19 +249,36 @@ Send-Command $IDM_TOGGLE_LEARNING
 $settings = Get-ItemProperty -Path $regPath
 Check 'LearningEnabled (disabled again)' $settings.LearningEnabled 0
 
-# 8. The settings window must open and close without disturbing the tray part
-Send-Command $IDM_OPEN_SETTINGS
-$settingsDialog = [Native]::FindVisible([uint32]$proc.Id, '#32770')
+# 8. Two window commands, deliberately distinct
+#
+# The tray entry (鼠标体检...) must open the check-up window, and only the check-up
+# window's own 设置 button opens the settings window. They shared one command id for
+# a while, which made the tray entry open the wrong window and left the main one
+# unreachable from the menu - a regression this step now pins down.
+#
+# Then the settings window must close for good and hand the main window back: it is
+# modal to it, and a main window left disabled looks like a dead program.
+$mainWindow = [Native]::FindByChildId([uint32]$proc.Id, 1050)   # IDC_SETTINGS of the check-up window
+
+Send-Command $IDM_OPEN_CHECKUP
+Start-Sleep -Milliseconds 600
+Check 'tray entry opens the check-up window' ([Native]::IsWindowVisible($mainWindow)) $true
+Check 'tray entry does not open settings' ([Native]::FindByChildId([uint32]$proc.Id, 1100) -eq [IntPtr]::Zero) $true
+
+Send-Command $IDM_OPEN_SETTINGS_WINDOW
+Start-Sleep -Milliseconds 800
+$settingsDialog = [Native]::FindByChildId([uint32]$proc.Id, 1100)   # IDC_SETTINGS_TAB
 Check 'settings window opens' ($settingsDialog -ne [IntPtr]::Zero) $true
 
 if ($settingsDialog -ne [IntPtr]::Zero) {
-    [void][Native]::PostMessage($settingsDialog, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 500
+    Check 'main window disabled while settings is open' ([Native]::IsWindowEnabled($mainWindow)) $false
 
-    # The window is the main window, so closing it puts it into the tray instead
-    # of ending the program: no visible dialog may remain, and the process must
-    # still be there to protect the mouse.
-    Check 'settings window hides to the tray' ([Native]::FindVisible([uint32]$proc.Id, '#32770') -eq [IntPtr]::Zero) $true
+    [void][Native]::PostMessage($settingsDialog, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 800
+
+    # Destroyed, not hidden: the window exists only while the user has it open.
+    Check 'settings window closes' ([Native]::FindByChildId([uint32]$proc.Id, 1100) -eq [IntPtr]::Zero) $true
+    Check 'main window enabled again' ([Native]::IsWindowEnabled($mainWindow)) $true
     Check 'program still running after close' $proc.HasExited $false
 }
 
@@ -266,6 +302,16 @@ else {
     Check 'LearningEnabled (after restore defaults)' $settings.LearningEnabled 0
     Check 'ContextMode (after restore defaults)' $settings.ContextMode 0
 }
+
+# 9b. Closing the main window puts it in the tray; it does not end the program
+#
+# Kept as its own step because the check above needs the main window visible: this
+# is where the "close means hide" rule is verified, and it has to happen while the
+# window is still on screen.
+[void][Native]::PostMessage($mainWindow, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+Start-Sleep -Milliseconds 700
+Check 'main window hides to the tray' ([Native]::IsWindowVisible($mainWindow)) $false
+Check 'program still running after hiding' $proc.HasExited $false
 
 # 10. Clean shutdown
 [void][Native]::PostMessage($hwnd, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)

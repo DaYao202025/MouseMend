@@ -75,6 +75,8 @@
     <ClCompile Include="test_smart_drag.c" />
     <ClCompile Include="test_v2.c" />
     <ClCompile Include="..\src\core\config.c" />
+    <ClCompile Include="..\src\core\settings_mirror.c" />
+    <ClCompile Include="..\src\ui\chart.c" />
     <ClCompile Include="..\src\core\debouncer.c" />
     <ClCompile Include="..\src\core\mouse_hook.c" />
     <ClCompile Include="..\src\core\app_controller.c" />

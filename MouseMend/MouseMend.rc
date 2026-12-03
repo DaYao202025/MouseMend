@@ -292,9 +292,13 @@ EXSTYLE WS_EX_APPWINDOW
 CAPTION ""
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    CONTROL         "", IDC_SETTINGS_TAB, "SysTabControl32", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 7, 7, 366, 236
-    PUSHBUTTON      "", IDC_SETTINGS_ABOUT, 7, 249, 50, 14
-    DEFPUSHBUTTON   "", IDC_SETTINGS_CLOSE, 310, 249, 63, 14
+    CONTROL         "", IDC_SETTINGS_TAB, "SysTabControl32", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 7, 7, 366, 222
+    PUSHBUTTON      "", IDC_SETTINGS_ABOUT, 7, 233, 50, 14
+    PUSHBUTTON      "", IDC_SETTINGS_CANCEL, 236, 233, 60, 14
+    DEFPUSHBUTTON   "", IDC_SETTINGS_OK, 303, 233, 70, 14
+    // A real status bar, not a label: it sizes itself, it survives a resize, and
+    // it is where a Windows user looks for "what is the state of this dialog".
+    CONTROL         "", IDC_SETTINGS_STATUS, "msctls_statusbar32", WS_CHILD | WS_VISIBLE, 0, 252, 380, 16
 END
 
 // Net area of the tab is 366x236 minus the strip and insets; the page is laid
@@ -307,11 +311,148 @@ BEGIN
     CONTROL         "", IDC_G_ENABLE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 8, 200, 10
     LTEXT           "", IDC_G_PAUSE_LABEL, 7, 27, 90, 9
     COMBOBOX        IDC_G_PAUSE, 100, 25, 120, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "", IDC_G_LANG_LABEL, 230, 27, 40, 9
-    COMBOBOX        IDC_G_LANG, 268, 25, 76, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    CONTROL         "", IDC_G_AUTOSTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 50, 200, 10
-    CONTROL         "", IDC_G_OPEN_ON_START, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 18, 64, 250, 10
-    CONTROL         "", IDC_G_NOTIFY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 84, 320, 10
-    CONTROL         "", IDC_G_LOG, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 98, 200, 10
-    PUSHBUTTON      "", IDC_G_OPEN_LOG, 230, 96, 90, 14
+    // Its own row, with the same geometry as the pause row above it. The caption is
+    // "语言（立即生效）"; squeezed beside the pause combo it fitted a 40 unit box by
+    // about a pixel at 100%, and at 125% it was cut to "语言（立". Nine full width
+    // glyphs at 120 dpi need about 74 units - more than the space left on that row,
+    // so the row moved rather than the wording.
+    LTEXT           "", IDC_G_LANG_LABEL, 7, 50, 90, 9
+    COMBOBOX        IDC_G_LANG, 100, 48, 120, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "", IDC_G_AUTOSTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 68, 200, 10
+    CONTROL         "", IDC_G_OPEN_ON_START, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 18, 82, 250, 10
+    CONTROL         "", IDC_G_NOTIFY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 100, 320, 10
+    CONTROL         "", IDC_G_LOG, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 114, 200, 10
+    // 130 DLU wide, starting where the checkbox's label ends: "打开文件夹（立即生效）"
+    // is eleven full width glyphs and "Open folder (applies at once)" is longer still
+    // - in a 90 unit button both were cut ("pen folder (applies").
+    PUSHBUTTON      "", IDC_G_OPEN_LOG, 207, 112, 130, 14
+END
+
+// One row per button: [x] name  [=======o=======]  50 ms  [-] [+]
+//
+// A trackbar rather than a list of the three preset numbers: the tray already
+// offers exactly those three, and "pick a fourth one" is the reason to open this
+// window at all. The number itself is display-only - the slider and the two
+// buttons are how it is set - because a third input path would need its own
+// validation for no extra reach.
+//
+// The row ids are BASE + button and therefore appear here as literals; the
+// encoding is documented in resource.h.
+IDD_PAGE_THRESHOLDS DIALOGEX 0, 0, 350, 210
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_T_HINT, 7, 6, 336, 9
+    CONTROL         "", 1210, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 20, 52, 10
+    CONTROL         "", 1230, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 62, 18, 160, 14
+    LTEXT           "", 1250, 226, 21, 46, 9
+    PUSHBUTTON      "-", 1270, 276, 18, 16, 14
+    PUSHBUTTON      "+", 1290, 296, 18, 16, 14
+    CONTROL         "", 1211, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 35, 52, 10
+    CONTROL         "", 1231, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 62, 33, 160, 14
+    LTEXT           "", 1251, 226, 36, 46, 9
+    PUSHBUTTON      "-", 1271, 276, 33, 16, 14
+    PUSHBUTTON      "+", 1291, 296, 33, 16, 14
+    CONTROL         "", 1212, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 50, 52, 10
+    CONTROL         "", 1232, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 62, 48, 160, 14
+    LTEXT           "", 1252, 226, 51, 46, 9
+    PUSHBUTTON      "-", 1272, 276, 48, 16, 14
+    PUSHBUTTON      "+", 1292, 296, 48, 16, 14
+    CONTROL         "", 1213, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 65, 52, 10
+    CONTROL         "", 1233, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 62, 63, 160, 14
+    LTEXT           "", 1253, 226, 66, 46, 9
+    PUSHBUTTON      "-", 1273, 276, 63, 16, 14
+    PUSHBUTTON      "+", 1293, 296, 63, 16, 14
+    CONTROL         "", 1214, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 80, 52, 10
+    CONTROL         "", 1234, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 62, 78, 160, 14
+    LTEXT           "", 1254, 226, 81, 46, 9
+    PUSHBUTTON      "-", 1274, 276, 78, 16, 14
+    PUSHBUTTON      "+", 1294, 296, 78, 16, 14
+    CONTROL         "", 1215, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 95, 52, 10
+    CONTROL         "", 1235, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 62, 93, 160, 14
+    LTEXT           "", 1255, 226, 96, 46, 9
+    PUSHBUTTON      "-", 1275, 276, 93, 16, 14
+    PUSHBUTTON      "+", 1295, 296, 93, 16, 14
+    CONTROL         "", 1216, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 110, 52, 10
+    CONTROL         "", 1236, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 62, 108, 160, 14
+    LTEXT           "", 1256, 226, 111, 46, 9
+    PUSHBUTTON      "-", 1276, 276, 108, 16, 14
+    PUSHBUTTON      "+", 1296, 296, 108, 16, 14
+    // The three presets, directly under the rows they fill. They write the sliders
+    // (the draft), not the registry: this window commits on OK.
+    LTEXT           "", IDC_T_PRESET_LABEL, 7, 126, 24, 9
+    PUSHBUTTON      "", IDC_T_PRESET_DEFAULT, 34, 123, 44, 14
+    PUSHBUTTON      "", IDC_T_PRESET_OFFICE, 82, 123, 44, 14
+    PUSHBUTTON      "", IDC_T_PRESET_STRICT, 130, 123, 44, 14
+    LTEXT           "", IDC_T_RELEASE_LABEL, 7, 140, 60, 9
+    COMBOBOX        IDC_T_RELEASE, 70, 137, 90, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_T_DRAG_LABEL, 7, 160, 60, 9
+    COMBOBOX        IDC_T_DRAG, 70, 157, 90, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "", IDC_T_HYBRID, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 176, 250, 10
+END
+
+// The program lists. One dialog, instantiated twice: the page carries a ContextMode
+// in its window data and only the hint line differs.
+//
+// Three radio buttons, not the tray's two submenus with an "off" entry each: on this
+// page there is one question ("what gets filtered?") and it has three answers.
+IDD_PAGE_CONTEXT DIALOGEX 0, 0, 350, 210
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_CX_HINT, 7, 6, 336, 18
+    CONTROL         "", IDC_CX_MODE_ALL, "Button", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 7, 28, 320, 10
+    CONTROL         "", IDC_CX_MODE_WHITE, "Button", BS_AUTORADIOBUTTON, 7, 42, 320, 10
+    CONTROL         "", IDC_CX_MODE_BLACK, "Button", BS_AUTORADIOBUTTON, 7, 56, 320, 10
+    // The list owns the full width on purpose: the entries are shortened to 64
+    // characters, and a narrower list would clip the tail - which is where the
+    // program name is. The buttons sit underneath it for that reason.
+    LISTBOX         IDC_CX_LIST, 7, 72, 336, 66, LBS_NOTIFY | WS_VSCROLL | WS_BORDER | WS_TABSTOP
+    PUSHBUTTON      "", IDC_CX_ADD_CURRENT, 7, 144, 100, 14
+    PUSHBUTTON      "", IDC_CX_ADD_FILE, 112, 144, 90, 14
+    PUSHBUTTON      "", IDC_CX_REMOVE, 207, 144, 70, 14
+    LTEXT           "", IDC_CX_FOREGROUND, 7, 166, 336, 9
+END
+
+// Self-learning: the switch, one button at a time, and the two histograms behind
+// the suggestion.
+//
+// The chart is an SS_OWNERDRAW static rather than a registered window class: the
+// dialog then hands the page a WM_DRAWITEM with the rectangle already prepared, and
+// nothing has to be registered or unregistered.
+IDD_PAGE_LEARNING DIALOGEX 0, 0, 350, 210
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    CONTROL         "", IDC_L_ENABLE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 7, 6, 200, 10
+    LTEXT           "", IDC_L_BUTTON_LABEL, 7, 21, 24, 9
+    COMBOBOX        IDC_L_BUTTON, 32, 18, 86, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_L_SAMPLES, 124, 21, 219, 9
+    LTEXT           "", IDC_L_VALUES, 7, 34, 336, 9
+    CONTROL         "", IDC_L_CHART, "Static", SS_OWNERDRAW | NOT WS_TABSTOP, 7, 46, 336, 82
+    LTEXT           "", IDC_L_CHATTER, 7, 132, 336, 9
+    LTEXT           "", IDC_L_CLICKS, 7, 142, 336, 9
+    LTEXT           "", IDC_L_SHADOW, 7, 154, 336, 9
+    PUSHBUTTON      "", IDC_L_ADOPT, 7, 168, 126, 14
+    PUSHBUTTON      "", IDC_L_CLEAR, 137, 168, 110, 14
+END
+
+// What happened, in the order a person asks: how many, which button, was anything
+// interrupted - and then the raw event stream underneath.
+//
+// The two read-only panes are CONTROL "Edit", never EDITTEXT: EDITTEXT adds
+// WS_TABSTOP, and a tab stop inside a read-only pane makes Tab cycle inside it
+// forever instead of moving to the next control.
+IDD_PAGE_DIAGNOSTICS DIALOGEX 0, 0, 350, 210
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    CONTROL         "", IDC_D_STATS, "Edit", ES_MULTILINE | ES_READONLY | WS_VSCROLL | NOT WS_TABSTOP, 7, 6, 336, 56
+    LTEXT           "", IDC_D_LOG_HDR, 7, 66, 336, 9
+    CONTROL         "", IDC_D_LOG, "Edit", ES_MULTILINE | ES_READONLY | WS_VSCROLL | NOT WS_TABSTOP, 7, 77, 336, 90
+    PUSHBUTTON      "", IDC_D_EXPORT, 7, 172, 106, 14
+    // Clears the counters, not the settings: the tray has had this for years and a
+    // window that cannot do it would be the less complete of the two.
+    PUSHBUTTON      "", IDC_D_RESET_STATS, 120, 172, 108, 14
+    PUSHBUTTON      "", IDC_D_RESTORE, 238, 172, 92, 14
 END

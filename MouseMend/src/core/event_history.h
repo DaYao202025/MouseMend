@@ -17,7 +17,12 @@
 // fixed allocation and a few memory writes per event, never touches the disk,
 // and is the only record of what the engine was doing right before a crash.
 
-#define EVENT_HISTORY_CAPACITY 96
+// 256, not 96: this ring is what the check-up window's blocked group is rebuilt
+// from, so it holds the evidence for a whole session rather than for the last few
+// seconds. A burst of chatter used to push the block that mattered out of the ring
+// before the window repainted. 256 entries is about 38 KB, and the window copies the
+// ring at most once per frame.
+#define EVENT_HISTORY_CAPACITY 256
 
 typedef struct
 {

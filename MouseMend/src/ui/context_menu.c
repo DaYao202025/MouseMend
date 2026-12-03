@@ -667,7 +667,7 @@ bool context_menu_create(ContextMenuManager *manager, DebounceManager *debounce,
 	InsertMenuW(manager->menu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
 
 	// Settings window (the menu stays the fast path for everyday changes)
-	InsertMenuW(manager->menu, -1, MF_BYPOSITION | MF_STRING, IDM_OPEN_SETTINGS, lang_str(STR_OPEN_SETTINGS));
+	InsertMenuW(manager->menu, -1, MF_BYPOSITION | MF_STRING, IDM_OPEN_CHECKUP, lang_str(STR_OPEN_SETTINGS));
 
 	// Exit
 	InsertMenuW(manager->menu, -1, MF_BYPOSITION | MF_STRING, IDM_EXIT, lang_str(STR_EXIT));

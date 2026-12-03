@@ -3,10 +3,12 @@
 #include "../../menu_ids.h"
 #include "help_window.h"
 #include "status_bar.h"
+#include "ui_dpi.h"
 #include "window_layout.h"
 #include "../../resource.h"
 #include "../core/config.h"
 #include "../core/context_filter.h"
+#include "../core/event_history.h"
 #include <strsafe.h>
 #include <shellapi.h>
 #include <commctrl.h>
@@ -15,6 +17,36 @@
 #include <wchar.h>
 
 #pragma comment(lib, "comctl32.lib")
+
+// ---------------------------------------------------------------------------
+// What each part of this window means, and where its numbers come from
+//
+// The window answers three different questions and they must not be mixed. Each
+// one has its own source, and this is the contract - change a source and you
+// change the question:
+//
+//   test area / test log      "what did I click inside the blue box"
+//                             trace ring (event_trace), which update_capture_rect()
+//                             narrows to the test area's rectangle. Session only.
+//
+//   blocked false clicks      "what did the filter refuse while this window was
+//                             open, in any program"
+//                             history ring (event_history), no coordinate filter,
+//                             entries from session_start_tick onwards.
+//
+//   live log                  "what happened on this machine recently"
+//                             history ring, no session bound: the only global pane.
+//
+//   status strip / tray       "how is the program doing overall"
+//                             engine counters, lifetime since start - deliberately
+//                             NOT shown in the blocked group.
+//
+// The blocked group used to read the trace ring like the test log does, so a click
+// blocked in another program never appeared in it while the lifetime counter above
+// said it had been blocked. Same group, two periods and two places - the bug this
+// split fixes.
+// ---------------------------------------------------------------------------
+
 
 #define SETTINGS_TIMER_REFRESH 1
 #define SETTINGS_REFRESH_MS 400
@@ -56,10 +88,9 @@
 // work per tick has to stay bounded no matter how long the log was closed.
 #define SETTINGS_TRACE_DRAIN_PER_TICK 8
 
-// Cell height of the fixed pitch font used by the text panes, in pixels at 96 dpi
-// The log column widths in language.c are measured against this size: one cell
-// is about 7.3 px here, which is what makes a whole row fit the pane.
-#define SETTINGS_LOG_FONT_PIXELS 11
+// Cell height of the fixed pitch font used by the text panes is LOG_PANE_FONT_PIXELS
+// (log_format.h): the diagnostics page renders the same rows and must use the same
+// size, otherwise the two windows would place the same columns differently.
 
 // How long a block takes to open, in milliseconds.
 //
@@ -92,6 +123,8 @@ static void refresh_capabilities(HWND hDlg, SettingsWindow *window,
 								 const uint8_t states[CAP_COUNT], bool hook_active);
 static void status_strip_set_caption(SettingsWindow *window, int index);
 static void status_strip_measure(HWND hDlg, SettingsWindow *window);
+static void show_pane_text(HWND hDlg, SettingsWindow *window, int control_id, const LogPane *pane);
+static void rebuild_blocked_session(HWND hDlg, SettingsWindow *window);
 static void update_status_bar(HWND hDlg, SettingsWindow *window,
 							  const AppSnapshot *snapshot);
 static void set_anim_rate(HWND hDlg, SettingsWindow *window, bool fast);
@@ -198,58 +231,71 @@ static void update_capture_rect(HWND hDlg, SettingsWindow *window)
 #define SETTINGS_LOG_CHANGED 0x1
 #define SETTINGS_BLOCK_CHANGED 0x2
 
-// Remember how close a delivered press came to being blocked
+// ------------------------------------------------------- session reconstruction
+
+// Rebuild the blocked group from the always-on history.
 //
-// Only presses, and only ones the engine actually delivered: a blocked press is
-// already in the blocked counter, and a release has no meaningful gap.
-static void record_near_miss(SettingsWindow *window, const ClickRow *row)
+// The two panes look alike and are fed from different rings on purpose:
+//
+//   test log      trace ring, narrowed to the test area's rectangle by
+//                 update_capture_rect() -> "what I clicked inside the blue box"
+//   blocked group history ring, which has no coordinate filter -> "what the filter
+//                 refused while this window was open, in any program"
+//
+// It used to be the trace ring for both, and that is the bug this replaces: a block
+// that happened in another program never reached the pane, while the engine's
+// counter above it had already counted it - one group, two different periods and
+// two different places.
+//
+// Only entries at or after session_start_tick are used, so the group still means
+// "this session" and not "since the program started".
+static void rebuild_blocked_session(HWND hDlg, SettingsWindow *window)
 {
-	if (!row->near_miss)
+	if (!window || !window->history)
 		return;
 
-	window->near_miss_count++;
+	const uint32_t revision = event_history_revision(window->history);
 
-	if (window->near_miss_count == 1 || row->gap_ms < window->near_miss_min_ms)
-		window->near_miss_min_ms = row->gap_ms;
-}
-
-// Record the press to press gap of this session
-// The fastest and the slowest are what a user compares his own mouse against:
-// a bounce shows up as a suspiciously small minimum even before it is blocked.
-static void record_gap(SettingsWindow *window, const ClickRow *row)
-{
-	// A scroll rhythm is not a click rhythm; mixing them would let a slow wheel
-	// drag the average up and hide a real double click
-	if (!row->has_gap || config_is_wheel_button(row->button))
+	if (revision == window->blocked_revision)
 		return;
 
-	if (window->gap_samples == 0 || row->gap_ms < window->gap_min_ms)
-		window->gap_min_ms = row->gap_ms;
+	// static: ~15 KB of TraceEntry, and the analyzer rejects that much stack
+	static TraceEntry entries[EVENT_HISTORY_CAPACITY];
+	uint32_t count = 0;
 
-	if (window->gap_samples == 0 || row->gap_ms > window->gap_max_ms)
-		window->gap_max_ms = row->gap_ms;
+	// Busy ring: the hook is writing right now. Keep what is on screen instead of
+	// treating that as "nothing was blocked".
+	if (!event_history_try_copy(window->history, entries, EVENT_HISTORY_CAPACITY, &count))
+		return;
 
-	window->gap_sum_ms += row->gap_ms;
-	window->gap_samples++;
+	ClickRow rows[SETTINGS_LOG_ROWS];
+	SessionStats stats;
+	const uint32_t produced = log_session_blocked_rows(entries, count, window->session_start_tick,
+													   rows, ARRAYSIZE(rows), &stats);
+
+	memset(&window->block_log, 0, sizeof(window->block_log));
+	window->block_log.count = produced;
+
+	if (produced > 0)
+		memcpy(window->block_log.rows, rows, (size_t)produced * sizeof(rows[0]));
+
+	window->session = stats;
+	window->blocked_revision = revision;
+
+	show_pane_text(hDlg, window, IDC_BLOCKLOG, &window->block_log);
 }
 
-// Move one finished click into the panes
+// Move one finished click into the test log
 // Returns which panes changed.
+//
+// The blocked group is NOT fed here: it is rebuilt from the history ring by
+// rebuild_blocked_session(), because this path only ever sees clicks inside the
+// test area.
 static unsigned commit_click(SettingsWindow *window, ClickRow *row)
 {
-	unsigned changed = 0;
-
 	log_pane_push(&window->test_log, row);
-	changed |= SETTINGS_LOG_CHANGED;
-
-	if (row->blocked)
-	{
-		log_pane_push(&window->block_log, row);
-		changed |= SETTINGS_BLOCK_CHANGED;
-	}
-
 	row->active = false;
-	return changed;
+	return SETTINGS_LOG_CHANGED;
 }
 
 // Move every queued decision into the visible logs
@@ -303,9 +349,9 @@ static unsigned drain_trace(HWND hDlg, SettingsWindow *window)
 			row.near_miss = entry.decision.near_miss;
 			row.reason = entry.decision.reason;
 
-			window->click_counts[entry.button]++;
-			record_gap(window, &row);
-			record_near_miss(window, &row);
+			// The session numbers are not accumulated here: this path only sees
+			// clicks inside the test area, while the blocked group reports the whole
+			// session. See rebuild_blocked_session().
 			changed |= commit_click(window, &row);
 			continue;
 		}
@@ -333,10 +379,6 @@ static unsigned drain_trace(HWND hDlg, SettingsWindow *window)
 			pending->near_miss = entry.decision.near_miss;
 			pending->reason = entry.decision.reason;
 			pending->active = true;
-
-			window->click_counts[entry.button]++;
-			record_gap(window, pending);
-			record_near_miss(window, pending);
 		}
 		else if (pending->active)
 		{
@@ -405,20 +447,20 @@ static void show_pane_text(HWND hDlg, SettingsWindow *window, int control_id, co
 // It answers the question the log raises: "is my mouse actually bad?". The
 // fastest gap is the tell - a switch that bounces produces a minimum far below
 // anything a finger can do - and the average is what makes that number readable.
-static void build_stats_text(const SettingsWindow *window, const AppSnapshot *snapshot,
-							 wchar_t *buffer, size_t buffer_count)
+static void build_stats_text(const SettingsWindow *window, wchar_t *buffer, size_t buffer_count)
 {
 	if (!buffer || buffer_count == 0)
 		return;
 
 	buffer[0] = L'\0';
 
-	uint32_t clicks = 0;
-	for (int i = 0; i < MOUSE_BUTTON_COUNT; i++)
-		clicks += window->click_counts[i];
+	const SessionStats *session = &window->session;
 
-	// Nothing has happened yet: the reassuring line beats a row of zeros
-	if (snapshot->total_blocks == 0 && clicks == 0)
+	// Nothing has happened since this window opened: the reassuring line beats a
+	// row of zeros. The lifetime counters are the tray's business, not this line's:
+	// a group that says "3 blocked" with an empty list under it is what used to
+	// happen when the two came from different places.
+	if (session->blocks == 0 && session->clicks == 0)
 	{
 		StringCchCopyW(buffer, buffer_count, lang_str(STR_BLOCKED_NONE));
 		return;
@@ -426,18 +468,18 @@ static void build_stats_text(const SettingsWindow *window, const AppSnapshot *sn
 
 	// Only scrolls so far: there is no click rhythm to report, but the click
 	// count is still worth showing
-	if (window->gap_samples == 0)
+	if (session->gap_samples == 0)
 	{
 		StringCchPrintfW(buffer, buffer_count, lang_str(STR_STATS_CLICKS_FMT),
-						 (unsigned)snapshot->total_blocks, (unsigned)clicks);
+						 (unsigned)session->blocks, (unsigned)session->clicks);
 		return;
 	}
 
-	uint64_t average = window->gap_sum_ms / window->gap_samples;
+	uint64_t average = session->gap_sum_ms / session->gap_samples;
 
 	StringCchPrintfW(buffer, buffer_count, lang_str(STR_STATS_SUMMARY_FMT),
-					 (unsigned)snapshot->total_blocks, (unsigned)clicks,
-					 (unsigned)window->gap_min_ms, (unsigned)window->gap_max_ms,
+					 (unsigned)session->blocks, (unsigned)session->clicks,
+					 (unsigned)session->gap_min_ms, (unsigned)session->gap_max_ms,
 					 (unsigned)average);
 }
 
@@ -451,14 +493,14 @@ static void build_block_caption(const SettingsWindow *window, wchar_t *buffer, s
 	if (!buffer || buffer_count == 0)
 		return;
 
-	if (window->near_miss_count == 0)
+	if (window->session.near_misses == 0)
 	{
 		StringCchCopyW(buffer, buffer_count, lang_str(STR_GROUP_STATS));
 		return;
 	}
 
 	StringCchPrintfW(buffer, buffer_count, lang_str(STR_GROUP_STATS_NEAR_FMT),
-					 (unsigned)window->near_miss_count);
+					 (unsigned)window->session.near_misses);
 }
 
 // Refresh the live parts of the window
@@ -531,7 +573,7 @@ static void refresh_live(HWND hDlg, SettingsWindow *window)
 	// Only touch a control when its text actually changed: repainting identical
 	// strings every tick is pointless work on the thread that also runs the hook.
 	wchar_t stats[SETTINGS_STATS_SIZE];
-	build_stats_text(window, &snapshot, stats, ARRAYSIZE(stats));
+	build_stats_text(window, stats, ARRAYSIZE(stats));
 
 	if (wcscmp(stats, window->last_stats) != 0)
 	{
@@ -603,14 +645,13 @@ static void clear_logs(HWND hDlg, SettingsWindow *window)
 	// A press that is still waiting for its release belongs to the view that is
 	// being thrown away; keeping it would put an orphan row in the new one.
 	memset(window->pending, 0, sizeof(window->pending));
-	memset(window->click_counts, 0, sizeof(window->click_counts));
 
-	window->gap_min_ms = 0;
-	window->gap_max_ms = 0;
-	window->gap_sum_ms = 0;
-	window->gap_samples = 0;
-	window->near_miss_count = 0;
-	window->near_miss_min_ms = 0;
+	// The blocked group is rebuilt from the history ring, so "start over" has to
+	// move its session start too - otherwise the next rebuild would immediately
+	// bring back the rows that were just cleared.
+	window->session_start_tick = GetTickCount64();
+	memset(&window->session, 0, sizeof(window->session));
+	window->blocked_revision = window->history ? event_history_revision(window->history) : 0;
 
 	// The summary is part of the view: it must not describe clicks that are no
 	// longer in the log
@@ -1054,7 +1095,7 @@ static void status_strip_measure(HWND hDlg, SettingsWindow *window)
 
 		// 3 px of slack per side: measured width and the real glyph run do not
 		// agree to the pixel, and without it the last character loses a hair.
-		float target = (float)(extent.cx + 2 * SETTINGS_STATUS_PAD + SETTINGS_STATUS_SLACK);
+		float target = (float)(extent.cx + 2 * ui_dpi_scale(SETTINGS_STATUS_PAD) + ui_dpi_scale(SETTINGS_STATUS_SLACK));
 
 		// A block grows out of a square and can never outgrow the strip: the
 		// clamp is what stops a long caption in the last block from pushing the
@@ -1098,7 +1139,7 @@ static void layout_status_strip(const SettingsWindow *window, const RECT *area,
 		blocks[i].right = x + width;
 		blocks[i].bottom = area->bottom;
 
-		x += width + SETTINGS_STATUS_GAP;
+		x += width + ui_dpi_scale(SETTINGS_STATUS_GAP);
 	}
 }
 
@@ -1119,7 +1160,7 @@ static void layout_status_strip_hit(const SettingsWindow *window, const RECT *ar
 	layout_status_strip(window, area, blocks);
 
 	for (int i = 0; i < SETTINGS_STATUS_BLOCKS - 1; i++)
-		blocks[i].right += SETTINGS_STATUS_GAP;
+		blocks[i].right += ui_dpi_scale(SETTINGS_STATUS_GAP);
 
 	// The last block has no seam to its right, so it keeps its painted width
 }
@@ -1181,8 +1222,8 @@ static void draw_status_strip(const DRAWITEMSTRUCT *dis, SettingsWindow *window)
 			reveal = 1.0f;
 
 		RECT text = *block;
-		text.left += SETTINGS_STATUS_PAD;
-		text.right -= SETTINGS_STATUS_PAD;
+		text.left += ui_dpi_scale(SETTINGS_STATUS_PAD);
+		text.right -= ui_dpi_scale(SETTINGS_STATUS_PAD);
 
 		if (text.right <= text.left)
 			continue;
@@ -1898,13 +1939,12 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 		memset(window->pending, 0, sizeof(window->pending));
 		window->last_stats[0] = L'\0';
 		window->last_caption[0] = L'\0';
-		memset(window->click_counts, 0, sizeof(window->click_counts));
-		window->gap_min_ms = 0;
-		window->gap_max_ms = 0;
-		window->gap_sum_ms = 0;
-		window->gap_samples = 0;
-		window->near_miss_count = 0;
-		window->near_miss_min_ms = 0;
+
+		// The blocked group's session starts now: it describes what happens while
+		// this window is open, not what happened before it.
+		window->session_start_tick = GetTickCount64();
+		memset(&window->session, 0, sizeof(window->session));
+		window->blocked_revision = 0xFFFFFFFFu; // first tick rebuilds it
 
 		// A revision that cannot match, so the first tick paints the live pane
 		// even when the history is still empty
@@ -1951,7 +1991,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 		// one cell wide and a CJK glyph exactly two, so padding the cells is all it
 		// takes to line the columns up in both languages.
 		HDC screen = GetDC(hDlg);
-		int font_height = -MulDiv(SETTINGS_LOG_FONT_PIXELS, GetDeviceCaps(screen, LOGPIXELSY), 96);
+		int font_height = -MulDiv(LOG_PANE_FONT_PIXELS, GetDeviceCaps(screen, LOGPIXELSY), 96);
 		ReleaseDC(hDlg, screen);
 
 		window->log_font = CreateFontW(font_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -2056,6 +2096,12 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 		if (wParam == SETTINGS_TIMER_ANIM)
 		{
 			unsigned changed = drain_trace(hDlg, window);
+
+			// The blocked group rides its own source: the history ring, which is the
+			// only record that covers clicks outside the test area. Cheap unless the
+			// ring actually moved.
+			rebuild_blocked_session(hDlg, window);
+
 			uint64_t now = GetTickCount64();
 			bool repaint = ripple_view_tick(&window->ripple, now);
 
@@ -2156,7 +2202,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 			// label says. It asks the main window to open it rather than opening it
 			// itself: the main window owns the shell's lifetime, and a second owner
 			// would eventually show two copies.
-			PostMessageW(GetParent(hDlg), WM_COMMAND, MAKEWPARAM(IDM_OPEN_SETTINGS, 0), 0);
+			PostMessageW(GetParent(hDlg), WM_COMMAND, MAKEWPARAM(IDM_OPEN_SETTINGS_WINDOW, 0), 0);
 			return TRUE;
 
 		case IDC_VERSION_NOTES:

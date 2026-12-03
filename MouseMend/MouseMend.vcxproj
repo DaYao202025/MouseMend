@@ -172,6 +172,7 @@
     <ClCompile Include="src\core\mouse_hook.c" />
     <ClCompile Include="src\core\notify_policy.c" />
     <ClCompile Include="src\core\settings.c" />
+    <ClCompile Include="src\core\settings_mirror.c" />
     <ClCompile Include="src\core\signal_ring.c" />
     <ClCompile Include="src\core\learning.c" />
     <ClCompile Include="src\core\profile_store.c" />
@@ -192,7 +193,13 @@
     <ClCompile Include="src\ui\settings_window.c" />
     <ClCompile Include="src\ui\settings_shell.c" />
     <ClCompile Include="src\ui\pages\page_general.c" />
+    <ClCompile Include="src\ui\pages\page_thresholds.c" />
+    <ClCompile Include="src\ui\pages\page_diagnostics.c" />
+    <ClCompile Include="src\ui\pages\page_learning.c" />
+    <ClCompile Include="src\ui\chart.c" />
+    <ClCompile Include="src\ui\pages\page_context_list.c" />
     <ClCompile Include="src\ui\status_bar.c" />
+    <ClCompile Include="src\ui\ui_dpi.c" />
     <ClCompile Include="src\ui\window_layout.c" />
     <ClCompile Include="src\ui\tray_icon.c" />
     <ClCompile Include="src\utils\autostart.c" />
@@ -211,6 +218,7 @@
     <ClInclude Include="src\core\config.h" />
     <ClInclude Include="src\core\debouncer.h" />
     <ClInclude Include="src\core\app_controller.h" />
+    <ClInclude Include="src\core\settings_mirror.h" />
     <ClInclude Include="src\core\app_snapshot.h" />
     <ClInclude Include="src\core\block_log.h" />
     <ClInclude Include="src\core\event_history.h" />
@@ -236,6 +244,7 @@
     <ClInclude Include="src\ui\ripple_view.h" />
     <ClInclude Include="src\ui\settings_window.h" />
     <ClInclude Include="src\ui\status_bar.h" />
+    <ClInclude Include="src\ui\ui_dpi.h" />
     <ClInclude Include="src\core\status_notice.h" />
     <ClInclude Include="src\ui\tray_icon.h" />
     <ClInclude Include="src\ui\window_layout.h" />
@@ -249,6 +258,9 @@
     <ClInclude Include="src\utils\zip_writer.h" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Declares system DPI awareness. Without it Windows treats the program as
+         DPI unaware and bitmap-stretches every window at 125%/150%. -->
+    <Manifest Include="MouseMend.manifest" />
     <ResourceCompile Include="MouseMend.rc" />
   </ItemGroup>
   <ItemGroup>

@@ -24,6 +24,15 @@
 // The log is a rolling history, not a file: the oldest row is dropped
 #define SETTINGS_LOG_ROWS 24
 
+// Height in pixels of the fixed pitch font the panes are drawn with.
+//
+// Shared because two windows now render the same rows: the check-up window's live
+// pane and the settings window's diagnostics page. The padding between columns is
+// computed in cells of this font, so two different sizes would make the two windows
+// disagree about where a column ends - and the wide character assumption (one CJK
+// glyph = exactly two cells) only holds at the size the columns were measured at.
+#define LOG_PANE_FONT_PIXELS 11
+
 // Room for one rendered row, one time stamp and one numeric cell
 #define SETTINGS_LINE_SIZE 192
 #define SETTINGS_TIME_SIZE 24
@@ -73,6 +82,42 @@ typedef struct
 	uint32_t count;
 } LogPane;
 
+// What the check-up window's blocked group reports for one session.
+//
+// Session, not lifetime: every number here comes from the same rows, so "3 blocked"
+// and the three lines underneath it can never describe different periods. The
+// lifetime counters belong to the tray's statistics submenu.
+typedef struct
+{
+	uint32_t blocks;	  // presses the engine refused
+	uint32_t clicks;	  // presses seen, blocked or not
+	uint32_t near_misses; // presses that only just cleared the threshold
+	uint32_t gap_samples; // presses with a previous event to compare against
+	uint64_t gap_min_ms;
+	uint64_t gap_max_ms;
+	uint64_t gap_sum_ms;
+} SessionStats;
+
+// Rebuild the blocked pane and its numbers from the always-on history.
+//
+// Why the history and not the trace ring: the trace ring is fed through a capture
+// rectangle (the test area), so it sees only clicks inside that box. The blocked
+// group answers a different question - "what did the filter refuse while this
+// window was open" - and a refusal in another program is exactly the event a user
+// opens this window to find. The history ring is the one record that is not
+// filtered by coordinates.
+//
+// `entries` is newest first, as event_history_try_copy hands it out. Only entries
+// at or after `since_tick` are considered, which is what makes the result a session
+// rather than a lifetime. `rows` receives the blocked clicks, newest first, at most
+// `capacity` of them; `stats` receives the numbers for the summary line and may be
+// NULL.
+//
+// Returns the number of rows written.
+uint32_t log_session_blocked_rows(const TraceEntry *entries, uint32_t count,
+								  uint64_t since_tick, ClickRow *rows, uint32_t capacity,
+								  SessionStats *stats);
+
 // Turn a GetTickCount64 stamp into a readable local time
 // The snapshot carries a wall clock and a tick that were sampled together, so
 // the difference between two ticks can be subtracted from a real time.
@@ -107,3 +152,12 @@ void log_format_lf_to_crlf(const wchar_t *source, wchar_t *destination, size_t d
 // Build the localized evidence block: which button looked faulty, when it was
 // pressed the time before and the time that got blocked, and the gap between.
 void log_format_evidence(const AppSnapshot *snapshot, wchar_t *buffer, size_t buffer_count);
+
+// Build the diagnostics page's summary: the total, the per-button split, and the
+// two counters that exist to make a silent failure visible.
+//
+// Lines are separated by "\n" and the window converts to CRLF like every other
+// pane. Per-button lines are omitted when zero, and so are the two counters: a
+// "0 times" line reads like an incident that did not happen.
+void log_format_diagnostics_summary(const AppSnapshot *snapshot, wchar_t *buffer,
+									size_t buffer_count);

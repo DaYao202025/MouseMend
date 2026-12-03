@@ -101,9 +101,9 @@ typedef enum
 	// Hint drawn inside that hot zone while the pointer is on it
 	STR_EGG_HINT,
 
-	// The settings button, which is a placeholder until that window exists
+	// The settings button. Name only - the text it used to show while the window
+	// did not exist ("not built yet") is gone with the placeholder.
 	STR_SETTINGS_BUTTON,
-	STR_SETTINGS_PENDING,
 	STR_LOG_COL_TIME,
 	STR_LOG_COL_BUTTON,
 	STR_LOG_COL_GAP,
@@ -277,6 +277,81 @@ typedef enum
 	STR_SETTINGS_LOG,
 	STR_SETTINGS_OPEN_LOG,
 
+	// Settings window: the draft model (2.6.0). The status bar and the two
+	// confirmation texts are where that model is explained to the user; without
+	// them a deferred change looks like a broken control.
+	STR_SETTINGS_OK,
+	STR_SETTINGS_CANCEL,
+	STR_SETTINGS_IMMEDIATE,
+	STR_SETTINGS_STATUS_CLEAN,
+	STR_SETTINGS_STATUS_DIRTY_FMT,
+	STR_SETTINGS_STATUS_HINT,
+	STR_SETTINGS_STATUS_FAILED,
+	STR_SETTINGS_DISCARD_FMT,
+	STR_SETTINGS_APPLY_FAILED,
+	STR_SETTINGS_TRAY_WON,
+
+	// Settings window: the thresholds page (2.6.0, batch B). The per-row labels
+	// reuse lang_button_name() and the "50 ms" text reuses lang_format_ms(), so
+	// only the tab caption and the one explanatory line are new strings.
+	STR_SETTINGS_TAB_THRESHOLDS,
+	STR_SETTINGS_THRESHOLD_HINT,
+
+	// Settings window: the diagnostics page (2.6.0, batch C). The two buttons and
+	// the log header reuse the tray's and the check-up window's strings; these two
+	// counters are the only new sentences, and both are shown only when non-zero
+	// (a "0 times" line reads like an error that did not happen).
+	STR_SETTINGS_TAB_DIAGNOSTICS,
+	STR_DIAGNOSTICS_HOOK_FMT,
+	STR_DIAGNOSTICS_UNHANDLED_FMT,
+
+	// Settings window: the two program lists (2.6.1). The two filtered modes reuse
+	// the tray's wording; the "every program" option needs its own, because the tray
+	// offers one "off" entry per submenu while the page has a single group of three.
+	// Settings window: the self-learning page (2.6.2). The switch reuses the tray's
+	// wording and the adopt command reuses the tray's sentence ("adopt all"), which
+	// is also what stops the button from looking like it acts on one button only.
+	STR_SETTINGS_TAB_LEARNING,
+
+	// General page: the pause row can now do what the tray can do - a free length
+	// in minutes - and says how much is left, which the tray entry cannot.
+	STR_SETTINGS_PAUSE_CUSTOM,
+	STR_SETTINGS_PAUSE_LEFT_FMT,
+
+	// Thresholds page: the three presets the tray offers, as buttons that fill the
+	// draft rather than commands that apply at once (see page_thresholds.c).
+	STR_SETTINGS_PRESET_LABEL,
+	STR_SETTINGS_PRESET_DEFAULT,
+	STR_SETTINGS_PRESET_OFFICE,
+	STR_SETTINGS_PRESET_STRICT,
+
+	STR_LEARNING_SAMPLES_FMT,
+	STR_LEARNING_VALUES_FMT,
+	STR_LEARNING_NO_ADVICE,
+	STR_LEARNING_CHART_CHATTER,
+	STR_LEARNING_CHART_CLICK,
+	STR_LEARNING_SHADOW_FMT,
+	STR_LEARNING_CLEAR,
+	STR_CONFIRM_CLEAR_LEARNING,
+
+	STR_SETTINGS_TAB_WHITELIST,
+	STR_SETTINGS_TAB_BLACKLIST,
+	STR_CONTEXT_MODE_ALL,
+	STR_WHITELIST_HINT,
+	STR_BLACKLIST_HINT,
+	// The one-click add carries the program name, exactly like the tray's entry:
+	// "current program" is the last window that was in front that was not ours, and
+	// a bare label leaves the user guessing which program that is. The bare string
+	// survives as the label of the button while that answer is unknown (and the
+	// button is greyed then).
+	STR_CONTEXT_ADD_CURRENT,
+	STR_CONTEXT_ADD_CURRENT_FMT,
+	STR_CONTEXT_REMOVE,
+	STR_CONTEXT_IN_LIST,
+	STR_CONTEXT_NOT_IN_LIST,
+	STR_CONTEXT_FOREGROUND_FMT,
+	STR_CONTEXT_FOREGROUND_UNKNOWN,
+
 	STR_COUNT
 } LangStringId;
 
@@ -320,6 +395,21 @@ const wchar_t *lang_language_name(Language language);
 //   buffer, so the call can be used directly inside a printf argument
 const wchar_t *lang_format_blocked_button(wchar_t *buffer, size_t buffer_count,
 										  MouseButton button, uint32_t blocks);
+
+// The two texts of the program-list pages that depend on "the current program".
+//
+// "Current" means the last window that was in front that was not ours - the poller
+// deliberately skips our own pid so that this answer survives the settings window
+// taking focus (see context_service.c). When nothing has been recorded - right after
+// startup, or an elevated program that could not be read - `known` is false, and
+// both functions then say "unknown" instead of naming a program that was not there.
+//
+// Pure, so the three states (unknown, known and not listed, known and listed) are
+// assertions rather than something only a screenshot can check.
+const wchar_t *lang_format_add_current(wchar_t *buffer, size_t buffer_count,
+									   const wchar_t *name, bool known);
+const wchar_t *lang_format_current_program(wchar_t *buffer, size_t buffer_count,
+										   const wchar_t *name, bool known, bool listed);
 
 // Compose the tray hover text:
 //   MouseMend <version>
