@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.7.0-blue.svg)
+![Version](https://img.shields.io/badge/version-2.9.2-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%207%20%7C%2010%20%7C%2011-lightgrey.svg)
 ![Language](https://img.shields.io/badge/language-C-informational.svg)
 ![Toolset](https://img.shields.io/badge/toolset-MSVC%20v145-purple.svg)
@@ -177,7 +177,7 @@ MouseMend\tests\bin\x64\Release\MouseMendTests.exe
 MouseMend\tests\bin\Win32\Release\MouseMendTests.exe
 ```
 
-2432 checks, no window and no message loop required. Two PowerShell smoke suites
+4459 checks, no window and no message loop required. Three PowerShell smoke suites
 live in `MouseMend\tests\smoke`.
 
 ## Licence / 许可证

@@ -165,7 +165,19 @@ void context_service_stop(ContextService *service)
 
 	if (service->thread)
 	{
-		WaitForSingleObject(service->thread, 3000);
+		// Bounded, and on timeout the handle and the pointer are deliberately
+		// kept - the same rule learning_service_stop and hang_watchdog_stop
+		// follow, because this call used to be the one that did not.
+		//
+		// The worker reads stop_event at the top of every iteration and calls
+		// back into the filter. Closing either handle now would leave a live
+		// thread waiting on a closed event: the wait fails instantly and the loop
+		// becomes a busy loop that spins until the process exits. Keeping the
+		// pointer also makes a later start() refuse (it bails when thread is
+		// set), instead of running two workers over the same filter.
+		if (WaitForSingleObject(service->thread, 3000) != WAIT_OBJECT_0)
+			return;
+
 		CloseHandle(service->thread);
 		service->thread = NULL;
 	}

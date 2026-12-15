@@ -39,28 +39,22 @@ typedef enum
 	STR_SETTINGS_TITLE,
 	STR_GROUP_STATS,
 	STR_GROUP_TEST,
-	STR_GROUP_DIAG,
 	STR_STATUS_OK,
 	STR_STATUS_BAD,
 	STR_STATUS_RECOVERED_FMT,
-	STR_DIAG_HINT,
 	STR_TEST_HINT,
 	STR_STATS_EMPTY,
-	STR_REFRESH,
 	STR_CLOSE,
 	STR_HOOK_RECOVERED,
 	STR_LOG_DIR_UNAVAILABLE,
 	STR_RESTORE_DEFAULTS,
 	STR_CONFIRM_RESTORE,
-	STR_INTRO_TITLE,
-	STR_INTRO_TEXT,
 	STR_MS_FMT,
 	STR_PX_FMT,
 	STR_LANGUAGE,
 	STR_MENU_CUSTOM,
 	STR_ABOUT,
 	STR_MENU_ABOUT_FMT,
-	STR_WEBSITE,
 	STR_EXIT,
 	STR_TOOLTIP_ON,
 	STR_TOOLTIP_PARTIAL,
@@ -142,9 +136,8 @@ typedef enum
 	STR_ABOUT_DESC,
 	STR_ABOUT_FEATURES,
 	STR_ABOUT_LIMITS,
-	STR_ABOUT_WEBSITE_BUTTON,
+
 	STR_ABOUT_CLOSE_BUTTON,
-	STR_ABOUT_ORIGIN_FMT,
 
 	// Filter help (check-up window)
 	STR_FILTER_HINT,
@@ -181,7 +174,6 @@ typedef enum
 	// Self-learning (opt-in, suggestion only)
 	STR_LEARNING,
 	STR_ADOPT_LEARNING,
-	STR_LEARNING_STATUS_FMT,
 	STR_PAUSE_CONTEXT,
 	STR_RESUME_CONTEXT,
 	STR_PAUSE_5,
@@ -189,8 +181,6 @@ typedef enum
 	STR_PAUSE_30,
 	STR_PAUSE_CUSTOM,
 	STR_PAUSE_PROMPT_FMT,
-	STR_EXCLUDE_CURRENT,
-	STR_CONTEXT_STATUS_FMT,
 
 	// Context modes: whitelist / blacklist
 	STR_WHITELIST_MODE,
@@ -232,10 +222,7 @@ typedef enum
 	STR_CAP_STATE_UNKNOWN,
 	STR_CAP_STATE_STALLED,
 	STR_CAP_STATE_DISABLED,
-	STR_CAP_TIP_FMT,
 	STR_CAP_LABEL_FMT,
-	STR_STATUS_SHORT_OK,
-	STR_STATUS_SHORT_BAD,
 	STR_STATUS_STRIP_OK,
 	STR_STATUS_STRIP_BAD,
 	STR_STATUS_STRIP_PAUSED_FMT,
@@ -262,7 +249,6 @@ typedef enum
 	STR_SETTINGS_WINDOW_TITLE,
 	STR_SETTINGS_TAB_GENERAL,
 	STR_SETTINGS_ABOUT,
-	STR_SETTINGS_CLOSE,
 	STR_SETTINGS_ENABLE,
 	STR_SETTINGS_PAUSE,
 	STR_SETTINGS_PAUSE_PAUSED,
@@ -275,6 +261,8 @@ typedef enum
 	STR_SETTINGS_OPEN_ON_START,
 	STR_SETTINGS_NOTIFY,
 	STR_SETTINGS_LOG,
+	STR_SETTINGS_AUTO_REBUILD,
+	STR_SETTINGS_CONFIRM_EXIT,
 	STR_SETTINGS_OPEN_LOG,
 
 	// Settings window: the draft model (2.6.0). The status bar and the two
@@ -290,7 +278,7 @@ typedef enum
 	STR_SETTINGS_DISCARD_FMT,
 	STR_SETTINGS_APPLY_FAILED,
 	STR_SETTINGS_TRAY_WON,
-
+	STR_DPI_RESTART_HINT,
 	// Settings window: the thresholds page (2.6.0, batch B). The per-row labels
 	// reuse lang_button_name() and the "50 ms" text reuses lang_format_ms(), so
 	// only the tab caption and the one explanatory line are new strings.
@@ -328,9 +316,6 @@ typedef enum
 	STR_LEARNING_SAMPLES_FMT,
 	STR_LEARNING_VALUES_FMT,
 	STR_LEARNING_NO_ADVICE,
-	STR_LEARNING_CHART_CHATTER,
-	STR_LEARNING_CHART_CLICK,
-	STR_LEARNING_SHADOW_FMT,
 	STR_LEARNING_CLEAR,
 	STR_CONFIRM_CLEAR_LEARNING,
 
@@ -351,6 +336,92 @@ typedef enum
 	STR_CONTEXT_NOT_IN_LIST,
 	STR_CONTEXT_FOREGROUND_FMT,
 	STR_CONTEXT_FOREGROUND_UNKNOWN,
+
+	// Hover hints (ui_tooltip.c). One per control that a caption alone cannot
+	// explain: what a setting does *when*, what it costs, and what it does not
+	// touch. They are strings like any other so the two tables and the placeholder
+	// check cover them - a hint that exists in one language only would be found by
+	// the same test that catches a missing caption.
+	STR_TIP_ENABLE,
+	STR_TIP_PAUSE,
+	STR_TIP_LANGUAGE,
+	STR_TIP_AUTOSTART,
+	STR_TIP_OPEN_ON_START,
+	STR_TIP_NOTIFY,
+	STR_TIP_LOG,
+	STR_TIP_AUTO_REBUILD,
+	STR_TIP_CONFIRM_EXIT,
+
+	// The question the tray's exit asks, when the option above is on. The body
+	// names the page where it can be turned off: a prompt with no way out is the
+	// annoyance this program exists to remove.
+	STR_CONFIRM_EXIT_TITLE,
+	STR_CONFIRM_EXIT_TEXT,
+	STR_TIP_OPEN_LOG,
+	STR_TIP_MONITOR,
+	STR_TIP_THRESHOLD,
+	STR_TIP_PRESET,
+	STR_TIP_RELEASE,
+	STR_TIP_DRAG,
+	STR_TIP_HYBRID,
+	STR_TIP_MODE,
+	STR_TIP_ADD_CURRENT,
+	STR_TIP_ADD_FILE,
+	STR_TIP_REMOVE,
+	STR_TIP_LIST,
+	STR_TIP_LEARN,
+	STR_TIP_CHART,
+	STR_TIP_ADOPT,
+	STR_TIP_LEARN_CLEAR,
+	STR_TIP_EXPORT,
+	STR_TIP_LOG_PANE,
+
+	// The learning chart's own labels. They live here because they are read, not
+	// because they are settings: an axis without numbers and a dashed line without a
+	// name are the two things that made the picture unreadable no matter how well it
+	// was drawn.
+	STR_LEARNING_SCALE_FMT,
+	STR_LEARNING_CURRENT_FMT,
+	STR_LEARNING_SUGGESTED_FMT,
+	STR_LEARNING_EMPTY_CHART,
+	STR_LEARNING_AXIS_FMT,
+	STR_LEARNING_THRESHOLD_FMT,
+	STR_LEARNING_IDLE_FMT,
+	// The detail table that replaced the histogram: four column titles and the
+	// sentence each band gets. The sentence is the whole point - a bar height says
+	// nothing about whether the program did the right thing.
+	STR_LEARNING_TABLE_RANGE,
+	STR_LEARNING_TABLE_CHATTER,
+	STR_LEARNING_TABLE_CLICKS,
+	STR_LEARNING_TABLE_MEANING,
+	STR_LEARNING_MEANING_BLOCKED,
+	STR_LEARNING_MEANING_OPEN,
+	STR_LEARNING_MEANING_HIT,
+	STR_LEARNING_MEANING_OK,
+	STR_LEARNING_MEANING_MIXED,
+	// "No advice" has two causes and they read very differently: not enough
+	// samples yet, or enough samples that overlap so much no threshold suits both.
+	// The page used to print the first sentence for both.
+	STR_LEARNING_NO_SAFE_VALUE,
+	STR_LEARNING_PAGE_FMT,
+	STR_LEARNING_SHOW_ALL,
+	STR_LEARNING_SHOW_ONE,
+	STR_LEARNING_JUMP,
+	STR_LEARNING_PAGE_INVALID,
+	STR_LEARNING_PAGE_BAD_TITLE,
+	STR_LEARNING_ALL_SHOWN,
+	STR_LEARNING_ADVICE_FMT,
+	STR_LEARNING_ADVICE_NONE,
+	STR_LEARNING_HOVER_IDLE,
+	STR_LEARNING_HOVER_FMT,
+	STR_LEARNING_HOVER_WHATIF_FMT,
+	// The two panels: what each one counts, how wide a column is, and what a
+	// column's readout says. The range form exists because a column is no longer
+	// always one millisecond - at the full axis it is sixteen.
+	STR_LEARNING_PANEL_COUNT_FMT,
+	STR_LEARNING_PANEL_EMPTY,
+	STR_LEARNING_BIN_FMT,
+	STR_LEARNING_BIN_DETAIL_FMT,
 
 	STR_COUNT
 } LangStringId;

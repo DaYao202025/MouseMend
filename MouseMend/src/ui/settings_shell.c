@@ -1,4 +1,4 @@
-#include "settings_shell.h"
+﻿#include "settings_shell.h"
 
 #include "about_window.h"
 #include "language.h"
@@ -55,6 +55,7 @@ static void apply_shell_language(SettingsShell *shell)
 		return;
 
 	SetWindowTextW(shell->hwnd, lang_str(STR_SETTINGS_WINDOW_TITLE));
+	SetDlgItemTextW(shell->hwnd, IDC_SETTINGS_RESTORE, lang_str(STR_RESTORE_DEFAULTS));
 	SetDlgItemTextW(shell->hwnd, IDC_SETTINGS_ABOUT, lang_str(STR_SETTINGS_ABOUT));
 	SetDlgItemTextW(shell->hwnd, IDC_SETTINGS_OK, lang_str(STR_SETTINGS_OK));
 	SetDlgItemTextW(shell->hwnd, IDC_SETTINGS_CANCEL, lang_str(STR_SETTINGS_CANCEL));
@@ -134,12 +135,20 @@ static void layout(SettingsShell *shell)
 	}
 
 	const int about_width = dlu(shell->hwnd, 50, false);
+	const int restore_width = dlu(shell->hwnd, 76, false);
 	const int cancel_width = dlu(shell->hwnd, 60, false);
 	const int ok_width = dlu(shell->hwnd, 70, false);
 
+	// Restore Defaults sits left of About, which is where the template puts it. It
+	// used to be left at the template position while About was moved on top of it,
+	// so the only visible part was an empty grey edge.
+	HWND restore = GetDlgItem(shell->hwnd, IDC_SETTINGS_RESTORE);
+	if (restore)
+		MoveWindow(restore, margin, button_y, restore_width, button_height, TRUE);
+
 	HWND about = GetDlgItem(shell->hwnd, IDC_SETTINGS_ABOUT);
 	if (about)
-		MoveWindow(about, margin, button_y, about_width, button_height, TRUE);
+		MoveWindow(about, margin + restore_width + gap, button_y, about_width, button_height, TRUE);
 
 	HWND ok = GetDlgItem(shell->hwnd, IDC_SETTINGS_OK);
 	if (ok)
@@ -293,24 +302,30 @@ static void close_now(SettingsShell *shell)
 
 // Ask before throwing away a draft. No question when there is nothing to lose:
 // a confirmation on an empty window trains people to dismiss confirmations.
+bool settings_shell_confirm_discard(SettingsShell *shell)
+{
+	if (!shell || !shell->hwnd)
+		return true;
+
+	const uint32_t dirty = dirty_count(shell);
+
+	if (dirty == 0)
+		return true;
+
+	wchar_t message[256];
+	StringCchPrintfW(message, ARRAYSIZE(message), lang_str(STR_SETTINGS_DISCARD_FMT), dirty);
+
+	return MessageBoxW(shell->hwnd, message, lang_str(STR_SETTINGS_WINDOW_TITLE),
+					   MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+}
+
 static void request_close(SettingsShell *shell)
 {
 	if (!shell || !shell->hwnd)
 		return;
 
-	uint32_t dirty = dirty_count(shell);
-
-	if (dirty != 0)
-	{
-		wchar_t message[256];
-		StringCchPrintfW(message, ARRAYSIZE(message), lang_str(STR_SETTINGS_DISCARD_FMT), dirty);
-
-		if (MessageBoxW(shell->hwnd, message, lang_str(STR_SETTINGS_WINDOW_TITLE),
-						MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
-			return;
-	}
-
-	close_now(shell);
+	if (settings_shell_confirm_discard(shell))
+		close_now(shell);
 }
 
 // 确定: write the differences, then close if they all landed.
@@ -536,6 +551,23 @@ static INT_PTR CALLBACK shell_proc(HWND hDlg, UINT message, WPARAM wParam, LPARA
 		if (id == IDC_SETTINGS_CANCEL || id == IDCANCEL)
 		{
 			request_close(shell);
+			return TRUE;
+		}
+
+		if (id == IDC_SETTINGS_RESTORE)
+		{
+			// Global, so it sits here rather than on a page: restoring the defaults
+			// is not a property of diagnostics or of thresholds. The command handler
+			// asks for confirmation itself, and the refresh below pulls the pages
+			// back to what the program now holds - otherwise the window would keep
+			// showing a draft the user can no longer apply.
+			if (shell && shell->command_target)
+			{
+				SendMessageW(shell->command_target, WM_COMMAND,
+							 MAKEWPARAM(IDM_RESTORE_DEFAULTS, 0), 0);
+				settings_shell_refresh(shell);
+			}
+
 			return TRUE;
 		}
 

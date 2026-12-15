@@ -2,9 +2,14 @@
 
 #include <windows.h>
 
-// Cached on first use. The process is system DPI aware, so this cannot change while
-// it runs; a window straddling two monitor DPIs is a per-monitor concern and this
-// program deliberately is not one (see the manifest).
+// Cached on first use, from the screen DC.
+//
+// The header comment above claimed the process was "system DPI aware" and that this
+// value therefore cannot change. The manifest asks for PerMonitorV2, and the answer
+// is narrower than either: this is the process-wide *fallback* only. Anything that
+// can move between monitors is created with ui_dpi_window(), which asks
+// GetDpiForWindow every time and never uses this cache. Nothing that reads this
+// function is per-window, so a stale value here is not a stale layout.
 static int g_dpi;
 
 int ui_dpi(void)
@@ -41,3 +46,35 @@ int ui_dpi_scale(int pixels)
 {
 	return MulDiv(pixels, ui_dpi(), 96);
 }
+
+// GetDpiForWindow is exported by user32 on Windows 10 1607 and later. The manifest
+// asks for PerMonitorV2, but the program still runs on systems that ignore it, so
+// the lookup is dynamic and the fallback is the system value above.
+typedef UINT(WINAPI *GetDpiForWindowFn)(HWND);
+
+int ui_dpi_window(HWND window)
+{
+	static GetDpiForWindowFn get_dpi;
+	static int resolved;
+
+	if (!resolved)
+	{
+		HMODULE user32 = GetModuleHandleW(L"user32.dll");
+
+		if (user32)
+			get_dpi = (GetDpiForWindowFn)(void *)GetProcAddress(user32, "GetDpiForWindow");
+
+		resolved = 1;
+	}
+
+	if (get_dpi && window)
+	{
+		const UINT dpi = get_dpi(window);
+
+		if (dpi > 0)
+			return (int)dpi;
+	}
+
+	return ui_dpi();
+}
+

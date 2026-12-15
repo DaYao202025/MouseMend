@@ -29,24 +29,20 @@ typedef struct
 	//
 	// Kept in milliseconds on purpose: every timer, log line and display in the
 	// program is built on it, and the deferral machinery feeds these values back
-	// into SetTimer. Nothing that has to be *precise* should read this one - see
-	// gap_us below.
+	// into SetTimer. The decision reads timestamp_us instead; this one is the coarse
+	// witness that notices when the two clocks disagree.
 	uint64_t timestamp;
 
-	// Microseconds since the previous event of this same button, from
-	// QueryPerformanceCounter. 0 when there is no previous event (the first press
-	// after start-up, or the first after the hook was reinstalled).
+	// Microseconds since boot, from QueryPerformanceCounter. 0 when the clock could
+	// not be read, or when this is our own injected event.
 	//
-	// This exists because GetTickCount64 advances in steps of about 15.6 ms, so
-	// every duration measured with it is 0 / 15.6 / 31.2 ... A 50 ms threshold
-	// and a 60 ms threshold therefore block exactly the same set of gaps: the
-	// three presets behave as two. The decision needs the real interval, and this
-	// is the only place that measures one.
-	//
-	// Deliberately not a second timestamp: keeping the two clocks apart (one for
-	// intervals, one for timers) is what keeps a unit mix-up from becoming a
-	// stuck button.
-	uint32_t gap_us;
+	// This is the absolute stamp, and the engine keeps its own per-button copy of it
+	// rather than a difference computed here: a difference knows nothing about the
+	// buttons the engine deliberately ignores, so an unmonitored button would
+	// advance this stamp while the engine's baseline stood still - and enabling that
+	// button mid-session would then measure the first press against a moment the
+	// engine never judged.
+	uint64_t timestamp_us;
 
 	bool is_down;
 	long x;
@@ -83,6 +79,23 @@ void mouse_hook_uninstall(MouseHookManager *manager);
 
 // Get button from WPARAM and MSLLHOOKSTRUCT
 MouseButton mouse_hook_get_button(WPARAM wParam, PMSLLHOOKSTRUCT pdata);
+
+// Signed wheel delta for a wheel message, 0 for anything else.
+//
+// Vertical and horizontal wheels carry the delta the same way, so one function
+// serves both; the sign is what the reversal rule keys on. The parameters keep
+// the hook's own types (WPARAM / DWORD) so the call site needs no narrowing cast.
+int32_t mouse_hook_wheel_delta(WPARAM msg, DWORD mouse_data);
+
+// Translate one raw hook notification into a MouseEvent.
+//
+// Returns false when the notification must not reach the engine at all: mouse
+// movement, or a message that does not map to one of the tracked buttons.
+//
+// now_us is the QueryPerformanceCounter reading for this event, or 0 for an
+// injected event (whose interval is not measured at all).
+bool mouse_hook_build_event(WPARAM msg, PMSLLHOOKSTRUCT data,
+							uint64_t now_tick, uint64_t now_us, MouseEvent *out);
 
 // Check if button is pressed
 bool mouse_hook_is_button_down(WPARAM wParam);

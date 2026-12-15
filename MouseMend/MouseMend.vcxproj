@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -97,6 +97,10 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <PreprocessorDefinitions>_WIN32_WINNT=0x0601;WINVER=0x0601;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- The release gate runs the static analyser. A global -p:EnablePREfast
+           does not reach this project (verified: the CL command log had no
+           /analyze), so the switch is declared here and off unless asked for. -->
+      <EnablePREfast Condition="'$(MouseMendAnalyze)'=='true'">true</EnablePREfast>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
@@ -177,6 +181,7 @@
     <ClCompile Include="src\core\learning.c" />
     <ClCompile Include="src\core\profile_store.c" />
     <ClCompile Include="src\core\command_classify.c" />
+    <ClCompile Include="src\core\tray_notify.c" />
     <ClCompile Include="src\core\app_capabilities.c" />
     <ClCompile Include="src\core\learning_service.c" />
     <ClCompile Include="src\core\context_filter.c" />
@@ -196,10 +201,10 @@
     <ClCompile Include="src\ui\pages\page_thresholds.c" />
     <ClCompile Include="src\ui\pages\page_diagnostics.c" />
     <ClCompile Include="src\ui\pages\page_learning.c" />
-    <ClCompile Include="src\ui\chart.c" />
     <ClCompile Include="src\ui\pages\page_context_list.c" />
     <ClCompile Include="src\ui\status_bar.c" />
     <ClCompile Include="src\ui\ui_dpi.c" />
+    <ClCompile Include="src\ui\ui_tooltip.c" />
     <ClCompile Include="src\ui\window_layout.c" />
     <ClCompile Include="src\ui\tray_icon.c" />
     <ClCompile Include="src\utils\autostart.c" />
@@ -230,6 +235,7 @@
     <ClInclude Include="src\core\signal_ring.h" />
     <ClInclude Include="src\core\learning.h" />
     <ClInclude Include="src\core\command_classify.h" />
+    <ClInclude Include="src\core\tray_notify.h" />
     <ClInclude Include="src\core\app_capabilities.h" />
     <ClInclude Include="src\core\learning_service.h" />
     <ClInclude Include="src\core\context_filter.h" />

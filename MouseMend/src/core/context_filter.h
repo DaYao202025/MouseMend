@@ -135,6 +135,16 @@ ContextAddResult context_filter_add_path(ContextFilter *filter, ContextMode list
 bool context_filter_remove_path(ContextFilter *filter, ContextMode list, const wchar_t *full_path);
 void context_filter_set_mode(ContextFilter *filter, ContextMode mode);
 ContextMode context_filter_get_mode(ContextFilter *filter);
+
+// The mode for a report or a status lamp. Never waits for the lock.
+//
+// The crash and hang collectors ask this from the failing thread, and
+// context_filter_add_path takes the lock exclusively across GetLongPathNameW, so
+// a blocking read there is a deadlock, not a slow read. One lock-free int read
+// plus the same clamp answers with the mode that was in force a moment ago; for
+// "which mode was active when this happened", an older answer is still a true
+// one, while a report that waits is no report at all.
+ContextMode context_filter_mode_for_report(const ContextFilter *filter);
 void context_filter_reset(ContextFilter *filter); // mode = ALL, both lists empty
 
 // Compute whether the programme should be suppressed right now. Takes the lock.

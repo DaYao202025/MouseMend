@@ -61,7 +61,11 @@ typedef struct
 	TraceEntry entries[EVENT_TRACE_CAPACITY];
 	uint32_t head; // Next slot to write
 	uint32_t count;
-	uint32_t dropped;
+	uint32_t dropped; // Lost because the ring was full
+
+	// Lost because the hook thread could not take the lock. The hook must never
+	// wait: LowLevelHooksTimeout turns a slow diagnostic into a removed hook.
+	volatile LONG busy_dropped;
 
 	// Only events whose screen position lies inside this rectangle are recorded
 	// while a check-up window is open. Clicks on the window's own controls - the

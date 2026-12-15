@@ -1,0 +1,84 @@
+name: build
+
+# The gate this project has been running by hand.
+#
+# build-test.bat is local-only on purpose: it hard-codes a machine-specific MSBuild
+# path and is excluded from git, so CI cannot call it. This workflow runs the same
+# three checks directly - a Release build of both platforms with the /analyze
+# property the release gate requires, the unit tests, and the two static audits -
+# and nothing else. It publishes nothing, never touches the registry, and does not
+# run the smoke scripts (they back up and restore settings through reg.exe, which is
+# a machine operation, not a build step).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.platform }}
+    runs-on: windows-latest
+    strategy:
+      # Both platforms report even when one fails: a x86-only break is exactly the
+      # kind this project has shipped before.
+      fail-fast: false
+      matrix:
+        platform: [x64, Win32]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Build Release with /analyze
+        shell: pwsh
+        run: |
+          msbuild MouseMend/MouseMend.sln -t:Rebuild `
+            -p:Configuration=Release `
+            -p:Platform=${{ matrix.platform }} `
+            -p:MouseMendAnalyze=true `
+            -v:minimal -nologo 2>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Zero warnings
+        shell: pwsh
+        run: |
+          # The release gate is 0 warnings, not 0 errors: a warning would otherwise
+          # still print ALL GREEN. Static-analysis findings share the same shape.
+          $found = Select-String -Path build.log -Pattern 'warning C'
+          if ($found) {
+            $found | ForEach-Object { $_.Line }
+            exit 1
+          }
+
+      - name: Unit tests
+        shell: pwsh
+        run: |
+          $exe = "MouseMend/tests/bin/${{ matrix.platform }}/Release/MouseMendTests.exe"
+          if (-not (Test-Path $exe)) {
+            Write-Error "test executable missing: $exe (the build produced nothing)"
+            exit 1
+          }
+          & $exe 2>&1 | Tee-Object -FilePath tests.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Static audits
+        shell: pwsh
+        run: |
+          python MouseMend/tests/tools/audit_printf.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Enforcing: the decision reads microseconds now, so a tick inside the
+          # decision files is a regression. Deliberate exceptions carry an
+          # `audit-clock: allow` marker and are printed on every run.
+          python MouseMend/tests/tools/audit_clock.py --enforce
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Keep the logs of a failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.platform }}
+          path: |
+            build.log
+            tests.log

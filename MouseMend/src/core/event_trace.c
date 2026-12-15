@@ -52,7 +52,14 @@ bool event_trace_push(EventTrace *trace, const TraceEntry *entry)
 	if (!trace || !entry || !trace->ready)
 		return false;
 
-	EnterCriticalSection(&trace->cs);
+	// TryEnter, not Enter: this runs on the hook thread. Waiting can exceed
+	// LowLevelHooksTimeout (300 ms by default) and Windows silently removes the
+	// hook; losing a diagnostic entry is the cheaper failure, and it is counted.
+	if (!TryEnterCriticalSection(&trace->cs))
+	{
+		InterlockedIncrement(&trace->busy_dropped);
+		return false;
+	}
 
 	if (!trace->capturing)
 	{
@@ -118,6 +125,7 @@ void event_trace_clear(EventTrace *trace)
 	trace->head = 0;
 	trace->count = 0;
 	trace->dropped = 0;
+	InterlockedExchange(&trace->busy_dropped, 0);
 	LeaveCriticalSection(&trace->cs);
 }
 

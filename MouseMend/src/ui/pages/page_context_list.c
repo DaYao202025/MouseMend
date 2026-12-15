@@ -1,6 +1,7 @@
 #include "../settings_shell.h"
 
 #include "../language.h"
+#include "../ui_tooltip.h"
 #include "../../../menu_ids.h"
 #include "../../../resource.h"
 #include <commctrl.h>
@@ -161,11 +162,91 @@ static void apply_language(HWND page, ContextMode list)
 	set_text(page, IDC_CX_REMOVE, lang_str(STR_CONTEXT_REMOVE));
 }
 
+static void layout_controls(HWND page)
+{
+	RECT client;
+	GetClientRect(page, &client);
+
+	if (client.right <= 0 || client.bottom <= 0)
+		return;
+
+	// Dialog units, converted per page: the shell stretches this page to the tab's
+	// display area, so the template's 210 units are not the space available. The
+	// list takes what is left above the anchored button row; without this the extra
+	// height the shell adds below the template stays empty.
+	RECT margin = {0, 0, 7, 7};
+	RECT line = {0, 0, 336, 9};
+	RECT button = {0, 0, 100, 14};
+	RECT gap = {0, 0, 6, 6};
+	RECT list = {7, 72, 343, 138};
+	RECT add_current = {7, 0, 107, 14};
+	RECT add_file = {112, 0, 202, 14};
+	RECT remove = {207, 0, 277, 14};
+	RECT foreground = {7, 0, 343, 9};
+
+	MapDialogRect(page, &margin);
+	MapDialogRect(page, &line);
+	MapDialogRect(page, &button);
+	MapDialogRect(page, &gap);
+	MapDialogRect(page, &list);
+	MapDialogRect(page, &add_current);
+	MapDialogRect(page, &add_file);
+	MapDialogRect(page, &remove);
+	MapDialogRect(page, &foreground);
+
+	const int current_top = client.bottom - margin.bottom - line.bottom;
+	const int buttons_top = current_top - gap.bottom - button.bottom;
+	int list_height = buttons_top - gap.bottom - list.top;
+
+	// A window squeezed shorter than the template must not produce a negative
+	// height: MoveWindow would then hide the list entirely.
+	if (list_height < button.bottom)
+		list_height = button.bottom;
+
+	HWND box = GetDlgItem(page, IDC_CX_LIST);
+	if (box)
+		MoveWindow(box, list.left, list.top, list.right - list.left, list_height, TRUE);
+
+	const struct
+	{
+		int id;
+		const RECT *rect;
+	} buttons[] = {
+		{IDC_CX_ADD_CURRENT, &add_current},
+		{IDC_CX_ADD_FILE, &add_file},
+		{IDC_CX_REMOVE, &remove},
+	};
+
+	for (int i = 0; i < (int)(sizeof(buttons) / sizeof(buttons[0])); i++)
+	{
+		HWND control = GetDlgItem(page, buttons[i].id);
+
+		if (control)
+		{
+			const RECT *r = buttons[i].rect;
+			MoveWindow(control, r->left, buttons_top, r->right - r->left, button.bottom, TRUE);
+		}
+	}
+
+	HWND line_control = GetDlgItem(page, IDC_CX_FOREGROUND);
+	if (line_control)
+		MoveWindow(line_control, foreground.left, current_top,
+				   foreground.right - foreground.left, line.bottom, TRUE);
+}
+
 static INT_PTR CALLBACK context_proc(HWND page, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	switch (message)
 	{
+	case WM_DESTROY:
+		ui_tooltip_destroy(page);
+		return TRUE;
+
 	case WM_INITDIALOG:
+		return TRUE;
+
+	case WM_SIZE:
+		layout_controls(page);
 		return TRUE;
 
 	case WM_ERASEBKGND:
@@ -261,6 +342,17 @@ HWND page_blacklist_create(HINSTANCE instance, HWND parent, HWND target)
 	return create_page(instance, parent, target, CONTEXT_MODE_BLACKLIST);
 }
 
+// What each control means. The three mode radios share one hint: they are one
+// setting with three answers, and repeating the difference on every radio would
+// read as three separate features.
+static const UiTooltipSpec CONTEXT_LIST_TIPS[] = {
+	{IDC_CX_MODE_ALL, STR_TIP_MODE, 3},
+	{IDC_CX_LIST, STR_TIP_LIST},
+	{IDC_CX_ADD_CURRENT, STR_TIP_ADD_CURRENT},
+	{IDC_CX_ADD_FILE, STR_TIP_ADD_FILE},
+	{IDC_CX_REMOVE, STR_TIP_REMOVE},
+};
+
 void page_context_list_load(HWND page, const SettingsMirror *mirror)
 {
 	if (!page || !mirror)
@@ -277,6 +369,8 @@ void page_context_list_load(HWND page, const SettingsMirror *mirror)
 
 	show_list(page, paths);
 	show_current_program(page, mirror, paths);
+
+	ui_tooltip_attach(page, CONTEXT_LIST_TIPS, ARRAYSIZE(CONTEXT_LIST_TIPS));
 }
 
 uint32_t page_context_list_dirty_count(HWND page, const SettingsMirror *baseline)

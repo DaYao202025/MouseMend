@@ -216,13 +216,16 @@ bool input_box_show(HINSTANCE hInstance, LPCWSTR title, LPCWSTR prompt,
 		}
 	}
 
+	// The loop can also end while the window still exists (WM_QUIT / error). The
+	// window has no state behind it any more, so clearing GWLP_USERDATA is not
+	// enough: it would stay on screen as a dialog whose buttons all do nothing,
+	// and only WM_CLOSE would get rid of it. Destroy it here, while the font is
+	// still alive so the controls do not paint with a deleted handle.
+	if (IsWindow(hWnd))
+		DestroyWindow(hWnd);
+
 	if (hFont)
 		DeleteObject(hFont);
-
-	// The loop can also end while the window still exists (WM_QUIT / error), so
-	// make sure no window keeps pointing at this stack frame.
-	if (IsWindow(hWnd))
-		SetWindowLongPtr(hWnd, GWLP_USERDATA, 0);
 
 	if (out_value)
 		*out_value = state.value;

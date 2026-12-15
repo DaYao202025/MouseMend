@@ -208,6 +208,18 @@ void app_controller_set_open_window_on_start(AppController *controller, bool ena
 
 	controller->prefs->open_window_on_start = enabled;
 	mark_dirty(controller);
+	notify(controller);
+}
+
+// Ask before quitting
+void app_controller_set_confirm_on_exit(AppController *controller, bool enabled)
+{
+	if (!controller || !controller->prefs)
+		return;
+
+	controller->prefs->confirm_on_exit = enabled;
+	mark_dirty(controller);
+	notify(controller);
 }
 
 LONG app_controller_set_autostart(AppController *controller, bool enabled)
@@ -218,11 +230,16 @@ LONG app_controller_set_autostart(AppController *controller, bool enabled)
 	LONG result = autostart_set_enabled(enabled);
 
 	// The Run key is the state, so there is nothing in Preferences to save. It is
-	// still marked dirty on purpose: that is the one signal both views listen to,
-	// and skipping it would leave the window showing a checkbox that no longer
-	// matches the registry.
+	// still marked dirty on purpose - the commit path is where "the views are out
+	// of step" shows up first - and it notifies, which is what actually makes an
+	// open window re-read. This comment used to call mark_dirty "the one signal
+	// both views listen to"; the notify is, and without it the checkbox kept
+	// showing whatever the registry said when the window was opened.
 	if (result == ERROR_SUCCESS)
+	{
 		mark_dirty(controller);
+		notify(controller);
+	}
 
 	return result;
 }
@@ -234,6 +251,7 @@ void app_controller_set_pause(AppController *controller, uint32_t minutes)
 
 	context_filter_set_pause(controller->context, GetTickCount64(), minutes * 60000u);
 	mark_dirty(controller);
+	notify(controller);
 }
 
 void app_controller_set_learning(AppController *controller, bool enabled)

@@ -1,7 +1,9 @@
-#include "../settings_shell.h"
+﻿#include "../settings_shell.h"
 
 #include "../language.h"
 #include "../log_format.h"
+#include "../ui_dpi.h"
+#include "../ui_tooltip.h"
 #include "../../../menu_ids.h"
 #include "../../../resource.h"
 #include <commctrl.h>
@@ -111,8 +113,8 @@ static void apply_language(HWND page)
 	// The two buttons reuse the tray's own wording: the same action under two
 	// names in two places is how a user concludes they are two features.
 	set_text(page, IDC_D_EXPORT, lang_str(STR_EXPORT_SUPPORT));
+	set_text(page, IDC_D_OPEN_LOG, lang_str(STR_OPEN_LOG_FOLDER));
 	set_text(page, IDC_D_RESET_STATS, lang_str(STR_RESET_STATS));
-	set_text(page, IDC_D_RESTORE, lang_str(STR_RESTORE_DEFAULTS));
 
 	wchar_t header[SETTINGS_LINE_SIZE * 2];
 	set_text(page, IDC_D_LOG_HDR, lang_format_log_header(header, ARRAYSIZE(header)));
@@ -130,12 +132,9 @@ static INT_PTR CALLBACK diagnostics_proc(HWND page, UINT message, WPARAM wParam,
 
 		// The panes are monospaced for the same reason the check-up window's are:
 		// the columns are padded in cells, which only lines up in a fixed pitch
-		// font at the size the widths were measured at.
-		HDC screen = GetDC(page);
-		int height = -MulDiv(LOG_PANE_FONT_PIXELS, screen ? GetDeviceCaps(screen, LOGPIXELSY) : 96, 96);
-
-		if (screen)
-			ReleaseDC(page, screen);
+		// font at the size the widths were measured at. The height has to follow
+		// the monitor the page is on, not the login-time system DPI.
+		int height = -MulDiv(LOG_PANE_FONT_PIXELS, ui_dpi_window(page), 96);
 
 		HFONT font = CreateFontW(height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
 								 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
@@ -185,17 +184,16 @@ static INT_PTR CALLBACK diagnostics_proc(HWND page, UINT message, WPARAM wParam,
 			settings_shell_apply_now(page, IDM_EXPORT_SUPPORT);
 			return TRUE;
 
+		case IDC_D_OPEN_LOG:
+			// Same command the tray uses, so the folder logic lives in one place.
+			settings_shell_apply_now(page, IDM_OPEN_LOG_FOLDER);
+			return TRUE;
+
 		case IDC_D_RESET_STATS:
 			// Counters only, not settings - and no confirmation, because the tray has
 			// always done it without one and nothing here is irreversible beyond a
 			// number that restarts at zero.
 			settings_shell_apply_now(page, IDM_RESET_STATS);
-			return TRUE;
-
-		case IDC_D_RESTORE:
-			// RestoreDefaults() asks for confirmation itself. Asking here as well
-			// would put two boxes behind one click.
-			settings_shell_apply_now(page, IDM_RESTORE_DEFAULTS);
 			return TRUE;
 
 		default:
@@ -210,6 +208,8 @@ static INT_PTR CALLBACK diagnostics_proc(HWND page, UINT message, WPARAM wParam,
 			DeleteObject(font_handle);
 			font_handle = NULL;
 		}
+
+		ui_tooltip_destroy(page);
 
 		return TRUE;
 
@@ -237,6 +237,14 @@ HWND page_diagnostics_create(HINSTANCE instance, HWND parent, HWND target)
 	return page;
 }
 
+// What each control means. The log pane's hint is about the one thing its labels
+// cannot say: which end is the newest.
+static const UiTooltipSpec DIAGNOSTICS_TIPS[] = {
+	{IDC_D_EXPORT, STR_TIP_EXPORT},
+	{IDC_D_OPEN_LOG, STR_TIP_OPEN_LOG},
+	{IDC_D_LOG, STR_TIP_LOG_PANE},
+};
+
 void page_diagnostics_load(HWND page, const SettingsMirror *mirror)
 {
 	// The mirror is not used: everything on this page comes from the event
@@ -249,6 +257,8 @@ void page_diagnostics_load(HWND page, const SettingsMirror *mirror)
 
 	apply_language(page);
 	refresh(page);
+
+	ui_tooltip_attach(page, DIAGNOSTICS_TIPS, ARRAYSIZE(DIAGNOSTICS_TIPS));
 }
 
 uint32_t page_diagnostics_dirty_count(HWND page, const SettingsMirror *baseline)

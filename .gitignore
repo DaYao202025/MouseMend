@@ -58,3 +58,9 @@ MouseMend-selfsigned.cer
 MouseMend/doc/tmp/
 MouseMend/doc/资料/
 MouseMend/doc/1.txt
+
+# Physical backup of a released version, kept by the maintainer: a full copy of
+# the tree including bin/. It must never enter the index, and the static audits
+# skip it too - scanning it doubles every count and points at files that are not
+# the ones being built.
+MouseMend/backup/

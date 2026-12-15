@@ -29,7 +29,15 @@ void event_history_push(EventHistory *history, const TraceEntry *entry)
 	if (!history || !history->ready || !entry)
 		return;
 
-	EnterCriticalSection(&history->cs);
+	// TryEnter, not Enter: this runs on the hook thread. Waiting here can exceed
+	// LowLevelHooksTimeout (300 ms by default), and Windows then silently removes
+	// the hook - a lost diagnostic entry is cheaper than a lost hook. The drop is
+	// counted so it can be reported instead of guessed at.
+	if (!TryEnterCriticalSection(&history->cs))
+	{
+		InterlockedIncrement(&history->busy_dropped);
+		return;
+	}
 
 	if (history->count < EVENT_HISTORY_CAPACITY)
 	{

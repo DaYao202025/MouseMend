@@ -165,6 +165,12 @@ bool diagnostics_build(wchar_t *report, size_t report_count)
 	StringCchPrintfW(line, ARRAYSIZE(line), L"hybrid=%s\n", debounce.use_hybrid_heuristic ? L"on" : L"off");
 	StringCchCatW(report, report_count, line);
 
+	// Which clock the threshold decision compares against. A report that says "3
+	// blocked" is only reproducible if the reader knows whether the numbers came
+	// from microsecond intervals or from the 15.6 ms tick they replaced.
+	StringCchPrintfW(line, ARRAYSIZE(line), L"decision_clock=us\n");
+	StringCchCatW(report, report_count, line);
+
 	StringCchPrintfW(line, ARRAYSIZE(line), L"release_delay_ms=%u\n", (unsigned)debounce.releaseDelayMs);
 	StringCchCatW(report, report_count, line);
 
@@ -297,11 +303,9 @@ bool diagnostics_build(wchar_t *report, size_t report_count)
 					 autostart_is_enabled() ? L"enabled (matches this exe)" : L"not enabled or stale path");
 	StringCchCatW(report, report_count, line);
 
-	if (hook_error != ERROR_SUCCESS)
-	{
-		StringCchPrintfW(line, ARRAYSIZE(line), L"hook_error=%ld\n", (long)hook_error);
-		StringCchCatW(report, report_count, line);
-	}
+	// No separate hook_error line on purpose: the failure branch above already
+	// prints "hook_install=failed (error N)", so a second key carrying the same
+	// number only gives a reader two places to reconcile. Nothing parsed it.
 
 	StringCchPrintfW(line, ARRAYSIZE(line), L"result=%s\n", healthy ? L"OK" : L"ATTENTION");
 	StringCchCatW(report, report_count, line);

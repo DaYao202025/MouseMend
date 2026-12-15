@@ -1,6 +1,7 @@
 #include "../settings_shell.h"
 
 #include "../language.h"
+#include "../ui_tooltip.h"
 #include "../../../menu_ids.h"
 #include "../../../resource.h"
 #include <commctrl.h>
@@ -279,10 +280,17 @@ static INT_PTR CALLBACK thresholds_proc(HWND page, UINT message, WPARAM wParam, 
 			if ((control == IDC_T_MINUS_BASE + button || control == IDC_T_PLUS_BASE + button) &&
 				notification == BN_CLICKED)
 			{
-				// Five milliseconds per press: the presets are 10 apart, and one
-				// millisecond per click would make an 11 ms change an eleven-click
-				// job for the people who use the keyboard on purpose.
-				const int step = control == IDC_T_PLUS_BASE + button ? 5 : -5;
+				// One millisecond per press.
+				//
+				// This was five: the presets are 10 apart, so five made a preset-to-
+				// preset move two clicks and one millisecond would have made it ten.
+				// The keyboard argument lost to a simpler one - the slider and the
+				// number field already cover coarse moves, and the person nudging a
+				// threshold is usually trying to fix a click that landed 2-3 ms on the
+				// wrong side, where five is too blunt to reach the value at all.
+				// Keep the drag and the text field: without them coarse moves become
+				// a 195-click job, and that is the trade this step size makes.
+				const int step = control == IDC_T_PLUS_BASE + button ? 1 : -1;
 
 				set_slider_value(page, button, slider_value(page, button) + step);
 				show_slider_value(page, button);
@@ -364,6 +372,18 @@ HWND page_thresholds_create(HINSTANCE instance, HWND parent, HWND target)
 	return page;
 }
 
+// What each control means. The seven rows are BASE + (int)MouseButton, so the two
+// per-row hints use span instead of fourteen near-identical lines that one of them
+// would eventually be missing from.
+static const UiTooltipSpec THRESHOLD_TIPS[] = {
+	{IDC_T_MON_BASE, STR_TIP_MONITOR, MOUSE_BUTTON_COUNT},
+	{IDC_T_SLIDER_BASE, STR_TIP_THRESHOLD, MOUSE_BUTTON_COUNT},
+	{IDC_T_PRESET_DEFAULT, STR_TIP_PRESET, 3},
+	{IDC_T_RELEASE, STR_TIP_RELEASE},
+	{IDC_T_DRAG, STR_TIP_DRAG},
+	{IDC_T_HYBRID, STR_TIP_HYBRID},
+};
+
 void page_thresholds_load(HWND page, const SettingsMirror *mirror)
 {
 	if (!page || !mirror)
@@ -397,6 +417,8 @@ void page_thresholds_load(HWND page, const SettingsMirror *mirror)
 
 	set_check(page, IDC_T_HYBRID, mirror->snapshot.hybrid);
 	update_tuning_enabled(page);
+
+	ui_tooltip_attach(page, THRESHOLD_TIPS, ARRAYSIZE(THRESHOLD_TIPS));
 }
 
 uint32_t page_thresholds_dirty_count(HWND page, const SettingsMirror *baseline)
@@ -446,9 +468,12 @@ void page_thresholds_commit(HWND page, const SettingsMirror *baseline, HWND targ
 	for (int button = 0; button < MOUSE_BUTTON_COUNT; button++)
 	{
 		const int value = slider_value(page, button);
+		const bool want = is_checked(page, IDC_T_MON_BASE + button);
 
-		if (is_checked(page, IDC_T_MON_BASE + button) != baseline->snapshot.monitored[button])
-			SendMessageW(target, WM_COMMAND, MAKEWPARAM(IDM_TOGGLE_BASE + button, 0), 0);
+		// An absolute value, not a flip: the general page's master switch is
+		// committed before this one and writes the same array.
+		if (want != baseline->snapshot.monitored[button])
+			SendMessageW(target, WM_APP_SET_MONITORED, (WPARAM)button, want ? 1 : 0);
 
 		if ((uint32_t)value != baseline->snapshot.thresholds[button])
 			SendMessageW(target, WM_APP_SET_THRESHOLD, (WPARAM)button, (LPARAM)value);

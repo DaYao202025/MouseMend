@@ -1,6 +1,7 @@
 #include "../settings_shell.h"
 
 #include "../language.h"
+#include "../ui_tooltip.h"
 #include "../../../menu_ids.h"
 #include "../../../resource.h"
 #include <commctrl.h>
@@ -22,6 +23,29 @@
 // A page never calls the engine. It forwards an IDM_* command to the shell, which
 // passes it to the same handler the tray menu uses - one implementation per
 // setting, so the two views cannot disagree about what a setting does.
+
+// The countdown in the pause label. Once a second is enough: the label shows whole
+// minutes, so a faster timer would only repaint the same text. The timer runs while
+// the page is on screen and stops when it is not, the same rule the diagnostics
+// page follows.
+#define GENERAL_TIMER_ID 1
+#define GENERAL_COUNTDOWN_MS 1000
+
+// What each control means, when a caption alone cannot carry it. One table, one
+// call from load(): the tooltip is rebuilt when the language changes and left alone
+// otherwise, which is why calling it on every refresh costs one integer compare.
+static const UiTooltipSpec GENERAL_TIPS[] = {
+	{IDC_G_ENABLE, STR_TIP_ENABLE},
+	{IDC_G_PAUSE, STR_TIP_PAUSE},
+	{IDC_G_LANG, STR_TIP_LANGUAGE},
+	{IDC_G_AUTOSTART, STR_TIP_AUTOSTART},
+	{IDC_G_OPEN_ON_START, STR_TIP_OPEN_ON_START},
+	{IDC_G_NOTIFY, STR_TIP_NOTIFY},
+	{IDC_G_LOG, STR_TIP_LOG},
+	{IDC_G_AUTO_REBUILD, STR_TIP_AUTO_REBUILD},
+	{IDC_G_CONFIRM_EXIT, STR_TIP_CONFIRM_EXIT},
+	{IDC_G_OPEN_LOG, STR_TIP_OPEN_LOG},
+};
 
 static HWND command_target(HWND page)
 {
@@ -116,6 +140,10 @@ static void populate_combos(HWND page)
 	SendDlgItemMessageW(page, IDC_G_LANG, CB_ADDSTRING, 0, (LPARAM)L"English");
 }
 
+// Defined with the rest of the page's rendering below load(); the countdown timer
+// in general_proc needs it first.
+static void render_pause_label(HWND page, bool paused, uint32_t left_ms);
+
 static INT_PTR CALLBACK general_proc(HWND page, UINT message, WPARAM wParam, LPARAM lParam)
 {
 	(void)lParam;
@@ -124,6 +152,38 @@ static INT_PTR CALLBACK general_proc(HWND page, UINT message, WPARAM wParam, LPA
 	{
 	case WM_INITDIALOG:
 		populate_combos(page);
+		SetTimer(page, GENERAL_TIMER_ID, GENERAL_COUNTDOWN_MS, NULL);
+		return TRUE;
+
+	case WM_TIMER:
+		if (wParam != GENERAL_TIMER_ID)
+			return FALSE;
+
+		// The countdown, read from the same snapshot every other view uses. A failed
+		// copy means the hook is writing at this instant: keep the number that is on
+		// screen for one more second rather than blanking it.
+		{
+			HWND shell = GetParent(page);
+			SettingsEvents events;
+
+			if (shell && settings_shell_copy_events(shell, &events))
+				render_pause_label(page, events.snapshot.context_paused,
+								   events.snapshot.context_pause_left_ms);
+		}
+
+		return TRUE;
+
+	case WM_SHOWWINDOW:
+		// Only while the page is on screen: a hidden page counting down is pure cost.
+		if (wParam)
+			SetTimer(page, GENERAL_TIMER_ID, GENERAL_COUNTDOWN_MS, NULL);
+		else
+			KillTimer(page, GENERAL_TIMER_ID);
+
+		return TRUE;
+
+	case WM_DESTROY:
+		ui_tooltip_destroy(page);
 		return TRUE;
 
 	case WM_ERASEBKGND:
@@ -145,6 +205,8 @@ static INT_PTR CALLBACK general_proc(HWND page, UINT message, WPARAM wParam, LPA
 		case IDC_G_OPEN_ON_START:
 		case IDC_G_NOTIFY:
 		case IDC_G_LOG:
+		case IDC_G_AUTO_REBUILD:
+		case IDC_G_CONFIRM_EXIT:
 			if (notification == BN_CLICKED)
 				draft_changed(page);
 
@@ -223,6 +285,36 @@ HWND page_general_create(HINSTANCE instance, HWND parent, HWND target)
 	return page;
 }
 
+// The pause label carries the state; the combo carries the command.
+//
+// While paused the label also says how much is left: the combo can only offer
+// durations ("5 minutes"), never "another 3 minutes", so without this the window
+// would show a pause in force and no way to tell whether it ends soon.
+//
+// Split out of load() because the number changes once a second while nobody is
+// clicking anything. The timer re-renders this label alone and deliberately does
+// not go through load(): that would refill every control, and a draft the user is
+// still editing would be overwritten from under them.
+static void render_pause_label(HWND page, bool paused, uint32_t left_ms)
+{
+	if (paused && left_ms > 0)
+	{
+		const uint32_t left_min = (left_ms + 59999u) / 60000u;
+		wchar_t label[128];
+		StringCchPrintfW(label, ARRAYSIZE(label), lang_str(STR_SETTINGS_PAUSE_LEFT_FMT),
+						 (unsigned)left_min);
+		set_text_immediate_text(page, IDC_G_PAUSE_LABEL, label);
+	}
+	else if (paused)
+	{
+		set_text_immediate(page, IDC_G_PAUSE_LABEL, STR_SETTINGS_PAUSE_PAUSED);
+	}
+	else
+	{
+		set_text_immediate(page, IDC_G_PAUSE_LABEL, STR_SETTINGS_PAUSE);
+	}
+}
+
 void page_general_load(HWND page, const SettingsMirror *mirror)
 {
 	if (!page || !mirror)
@@ -233,29 +325,13 @@ void page_general_load(HWND page, const SettingsMirror *mirror)
 	set_text(page, IDC_G_OPEN_ON_START, lang_str(STR_SETTINGS_OPEN_ON_START));
 	set_text(page, IDC_G_NOTIFY, lang_str(STR_SETTINGS_NOTIFY));
 	set_text(page, IDC_G_LOG, lang_str(STR_SETTINGS_LOG));
+	set_text(page, IDC_G_AUTO_REBUILD, lang_str(STR_SETTINGS_AUTO_REBUILD));
+	set_text(page, IDC_G_CONFIRM_EXIT, lang_str(STR_SETTINGS_CONFIRM_EXIT));
 
 	// The pause label carries the state; the combo carries the command. Both are
-	// marked, because both apply immediately.
-	//
-	// While paused the label also says how much is left: the combo can only offer
-	// durations ("5 minutes"), never "another 3 minutes", so without this the window
-	// would show a pause in force and no way to tell whether it ends soon.
-	if (mirror->paused && mirror->snapshot.context_pause_left_ms > 0)
-	{
-		const uint32_t left_min = (mirror->snapshot.context_pause_left_ms + 59999u) / 60000u;
-		wchar_t label[128];
-		StringCchPrintfW(label, ARRAYSIZE(label), lang_str(STR_SETTINGS_PAUSE_LEFT_FMT),
-						 (unsigned)left_min);
-		set_text_immediate_text(page, IDC_G_PAUSE_LABEL, label);
-	}
-	else if (mirror->paused)
-	{
-		set_text_immediate(page, IDC_G_PAUSE_LABEL, STR_SETTINGS_PAUSE_PAUSED);
-	}
-	else
-	{
-		set_text_immediate(page, IDC_G_PAUSE_LABEL, STR_SETTINGS_PAUSE);
-	}
+	// marked, because both apply immediately. See render_pause_label for why the
+	// label gets a timer of its own.
+	render_pause_label(page, mirror->paused, mirror->snapshot.context_pause_left_ms);
 
 	set_text_immediate(page, IDC_G_LANG_LABEL, STR_SETTINGS_LANGUAGE);
 	set_text_immediate(page, IDC_G_OPEN_LOG, STR_SETTINGS_OPEN_LOG);
@@ -268,6 +344,8 @@ void page_general_load(HWND page, const SettingsMirror *mirror)
 	set_check(page, IDC_G_AUTOSTART, mirror->autostart);
 	set_check(page, IDC_G_NOTIFY, mirror->prefs.notify_blocks);
 	set_check(page, IDC_G_LOG, mirror->prefs.log_blocks);
+	set_check(page, IDC_G_AUTO_REBUILD, mirror->prefs.auto_rebuild_windows);
+	set_check(page, IDC_G_CONFIRM_EXIT, mirror->prefs.confirm_on_exit);
 	set_check(page, IDC_G_OPEN_ON_START, mirror->prefs.open_window_on_start);
 
 	// A child of a disabled parent is meaningless, so it is greyed rather than
@@ -288,6 +366,8 @@ void page_general_load(HWND page, const SettingsMirror *mirror)
 
 	select_combo(page, IDC_G_PAUSE, 0);
 	select_combo(page, IDC_G_LANG, mirror->prefs.language == LANG_EN ? 1 : 0);
+
+	ui_tooltip_attach(page, GENERAL_TIPS, ARRAYSIZE(GENERAL_TIPS));
 }
 
 uint32_t page_general_dirty_count(HWND page, const SettingsMirror *baseline)
@@ -312,6 +392,12 @@ uint32_t page_general_dirty_count(HWND page, const SettingsMirror *baseline)
 	if (is_checked(page, IDC_G_LOG) != baseline->prefs.log_blocks)
 		count++;
 
+	if (is_checked(page, IDC_G_AUTO_REBUILD) != baseline->prefs.auto_rebuild_windows)
+		count++;
+
+	if (is_checked(page, IDC_G_CONFIRM_EXIT) != baseline->prefs.confirm_on_exit)
+		count++;
+
 	return count;
 }
 
@@ -325,10 +411,14 @@ void page_general_commit(HWND page, const SettingsMirror *baseline, HWND target)
 	//
 	// SendMessage rather than Post: the shell checks the result immediately after
 	// this returns, and an asynchronous command would report a false failure.
-	// The command behind this checkbox flips every button at once, so it may only
+	// The command behind this checkbox changes every button at once, so it may only
 	// be sent when the aggregate state really differs - see settings_protection_enabled.
+	//
+	// It carries the state the user ticked rather than a flip: the per-button page
+	// is committed after this one, and two flips on the same array cancel out.
 	if (is_checked(page, IDC_G_ENABLE) != settings_protection_enabled(&baseline->snapshot))
-		SendMessageW(target, WM_COMMAND, MAKEWPARAM(IDM_TOGGLE_ENABLE, 0), 0);
+		SendMessageW(target, WM_APP_SET_ALL_MONITORED, 0,
+					 is_checked(page, IDC_G_ENABLE) ? 1 : 0);
 
 	if (is_checked(page, IDC_G_AUTOSTART) != baseline->autostart)
 		SendMessageW(target, WM_COMMAND, MAKEWPARAM(IDM_TOGGLE_AUTOSTART, 0), 0);
@@ -341,4 +431,10 @@ void page_general_commit(HWND page, const SettingsMirror *baseline, HWND target)
 
 	if (is_checked(page, IDC_G_LOG) != baseline->prefs.log_blocks)
 		SendMessageW(target, WM_COMMAND, MAKEWPARAM(IDM_TOGGLE_LOG, 0), 0);
+
+	if (is_checked(page, IDC_G_AUTO_REBUILD) != baseline->prefs.auto_rebuild_windows)
+		SendMessageW(target, WM_COMMAND, MAKEWPARAM(IDM_TOGGLE_AUTO_REBUILD, 0), 0);
+
+	if (is_checked(page, IDC_G_CONFIRM_EXIT) != baseline->prefs.confirm_on_exit)
+		SendMessageW(target, WM_COMMAND, MAKEWPARAM(IDM_TOGGLE_CONFIRM_EXIT, 0), 0);
 }

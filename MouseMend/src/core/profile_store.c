@@ -217,10 +217,11 @@ bool profile_store_load_from(SignalRing *ring, const wchar_t *path)
 
 	if (!ok || zip_crc32(g_payload, PROFILE_PAYLOAD_BYTES) != header.payload_crc)
 	{
-		// The header was readable and said what this file claims to be, so a short
-		// payload or a bad checksum is real damage. Keep the file, rename it: it is
-		// the only evidence that something went wrong, and deleting it would hide
-		// the failure from whoever looks next.
+		// Either the file does not validate (a short payload, a bad checksum - real
+		// damage) or it was written by another version, whose buckets mean something
+		// else. Both are handled the same way: keep the file, rename it. It is the
+		// only evidence of what the switch did before, and deleting it would hide
+		// both the damage and the older record from whoever looks next.
 		wchar_t backup[512];
 		if (SUCCEEDED(StringCchPrintfW(backup, ARRAYSIZE(backup), L"%s.bak", path)))
 			MoveFileExW(path, backup, MOVEFILE_REPLACE_EXISTING);

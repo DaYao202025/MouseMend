@@ -138,8 +138,11 @@ void log_pane_render(const AppSnapshot *snapshot, const LogPane *pane,
 //
 // entries come from EventHistory (already newest first). One row per event and a
 // section label whenever the program changes - the label carries the name so the
-// rows do not have to repeat it on every line. No hold column: a live row is an
-// event, and the release that would give it a hold time may still be coming.
+// rows do not have to repeat it on every line. There *is* a hold column, and it is
+// the one thing a live row cannot always answer: it is filled when a matching
+// release is already in the ring, ">" plus the pairing timeout once the release is
+// overdue, and a dash while the button is still down. This header used to claim
+// live rows had no hold column at all; the pane grows one as soon as it can.
 void log_format_live_pane(const AppSnapshot *snapshot, const TraceEntry *entries, uint32_t count,
 						  wchar_t *buffer, size_t buffer_count);
 

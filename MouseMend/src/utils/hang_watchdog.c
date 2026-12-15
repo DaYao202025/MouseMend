@@ -191,7 +191,11 @@ void hang_watchdog_stop(void)
 		}
 		else
 		{
-			g_stop_event = NULL; // still owned by the thread that is running
+			// The pointer stays as it is: the thread is still inside its loop and
+			// reads g_stop_event at the top of every iteration. Clearing it here
+			// would hand the thread a NULL handle, make its wait fail instantly,
+			// and turn a clean shutdown into a busy loop - the exact opposite of
+			// what this bound is for.
 			return;
 		}
 	}

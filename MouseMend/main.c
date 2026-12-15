@@ -27,6 +27,8 @@
 #include "src/core/settings.h"
 #include "src/core/app_controller.h"
 #include "src/core/command_classify.h"
+#include "src/core/tray_notify.h"
+#include "src/ui/ui_dpi.h"
 #include "src/core/app_snapshot.h"
 #include "src/core/event_trace.h"
 #include "src/core/event_history.h"
@@ -92,6 +94,10 @@ typedef struct
 	BlockLogQueue log_queue;
 	SYSTEMTIME log_base_time;
 	uint64_t log_base_tick;
+
+	// The day whose log files were last pruned (YYYYMMDD), so a session that runs
+	// across midnight prunes once per day rather than once per batch.
+	wchar_t log_pruned_day[16];
 	wchar_t log_directory[APP_SNAPSHOT_LOG_DIR_SIZE];
 	bool log_queue_ready;
 	bool log_flush_requested;
@@ -114,6 +120,7 @@ typedef struct
 	uint32_t watchdog_buttons;
 	uint32_t hook_events;	 // Button / wheel events, used by the test area
 	uint32_t hook_recoveries;
+	uint64_t hook_last_recovery_tick; // 0 until the first successful recovery
 	bool state_msg_pending;
 
 	// Opt-in self-learning: the hook only writes the ring; a background thread
@@ -174,6 +181,11 @@ typedef struct
 
 static AppState g_app = {0};
 
+// One DPI rebuild per change. The broadcast arrives twice, and closing/reopening
+// the window is visible to the user, so it is not something to do twice.
+static bool g_dpi_rebuild_pending;
+static uint64_t g_last_dpi_rebuild_tick;
+
 // Constants
 #define MUTEX_GUID L"{05B95384-625D-491A-A326-94758957C021}"
 #define WINDOW_CLASS_NAME L"MouseMendWndClass"
@@ -221,6 +233,7 @@ static void ToggleNotifyBlocks(void);
 static void NotifyBlockedClick(void);
 static void ToggleAutostart(void);
 static void ToggleOpenOnStart(void);
+static void ToggleConfirmExit(void);
 static void ApplyPreset(const PresetConfig *preset, bool save);
 static void RestoreDefaults(void);
 static void SetButtonThreshold(MouseButton button, int threshold_ms);
@@ -347,17 +360,14 @@ static uint32_t PollMouseButtons(void)
 // the system, and the old fallback - deliver it right here - was itself a
 // SendInput from inside the hook callback. That fallback is what used to make a
 // timer failure indistinguishable from the deadlock it was meant to prevent.
-static void EnsureSmartDragTimer(void)
+// Start the timer that gives a held release back.
+//
+// "The engine may defer" and "a timer exists" are one fact, not two. Every place that
+// changes either of them goes through this pair of functions, so there is no window
+// where the engine believes a release will be returned and nothing can return it -
+// that window is a button stuck down inside the system until the next click.
+static void deferred_timer_arm(void)
 {
-	// Without a window the timer would be a thread timer whose WM_TIMER nobody
-	// dispatches: the release would be held forever. Without a live engine there
-	// is no state to touch either.
-	if (!g_app.debounce_ready || !g_app.hWnd)
-		return;
-
-	if (g_app.deferred_timer_armed)
-		return;
-
 	if (SetTimer(g_app.hWnd, TIMER_DEFERRED_RELEASE, TIMER_INTERVAL_MS, NULL))
 	{
 		g_app.deferred_timer_armed = true;
@@ -367,7 +377,46 @@ static void EnsureSmartDragTimer(void)
 	}
 
 	// No timer: Smart Drag stops holding releases, everything else keeps working.
+	g_app.deferred_timer_armed = false;
 	debounce_set_defer_available(&g_app.debounce, false);
+}
+
+// Stop it: there is nothing left to release.
+//
+// Killing a timer that was never created is harmless, which is what lets this be one
+// path instead of a conditional at every caller.
+static void deferred_timer_disarm(void)
+{
+	KillTimer(g_app.hWnd, TIMER_DEFERRED_RELEASE);
+	g_app.deferred_timer_armed = false;
+	debounce_set_defer_available(&g_app.debounce, false);
+	trace_lifecycle(TRACE_LIFE_TIMER_STOP);
+}
+
+static void EnsureSmartDragTimer(void)
+{
+	// Without a window the timer would be a thread timer whose WM_TIMER nobody
+	// dispatches: the release would be held forever. Without a live engine there
+	// is no state to touch either.
+	if (!g_app.debounce_ready || !g_app.hWnd)
+		return;
+
+	// Nothing can be held back, so there is nothing to poll for.
+	//
+	// A release is only deferred when releaseDelayMs > 0 (the condition in
+	// debouncer.c), and the default is 0 - so with the default this timer used to
+	// be armed on every press, fire once ~15 ms later, find no work, and kill
+	// itself.
+	//
+	// No lock is needed: the hook callback and every writer of this field run on
+	// this same thread, and it is a uint32_t.
+	if (g_app.debounce.releaseDelayMs == 0)
+		return;
+
+	if (g_app.deferred_timer_armed)
+		return;
+
+	deferred_timer_arm();
 }
 
 // Threshold provider for the learning service.
@@ -432,24 +481,19 @@ static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_
 	// apart (see signal_ring.h). Filtering threw away the only evidence that can
 	// put an upper bound on the threshold.
 	//
-	// A zero gap is a real sample, not a missing one: GetTickCount64 advances in
-	// roughly 15.6 ms steps, so a 5 ms chatter almost always lands in the same
-	// tick as the release before it. Dropping those samples threw away the most
-	// certain chatter there is. Only the very first press has no gap at all, and
-	// that one is excluded by first_event rather than by the value.
+	// A zero gap is a real sample, not a missing one: two events can genuinely land
+	// in the same microsecond, and on the old tick clock a 5 ms chatter almost
+	// always did. Dropping those samples threw away the most certain chatter there
+	// is. Only the very first press has no gap at all, and that one is excluded by
+	// first_event rather than by the value.
 	if (app->prefs.learning_enabled && event->is_down && !event->is_injected &&
 		decision.reason != DEBOUNCE_REASON_IGNORE_INJECTED &&
 		decision.reason != DEBOUNCE_REASON_IGNORE_UNMONITORED &&
 		!decision.first_event)
 	{
-		// Follow the same clock the decision used (DEBOUNCE_USE_MICROSECOND_INTERVALS):
-		// a histogram of intervals that the verdict did not compare against would
-		// describe a different process.
-#if DEBOUNCE_USE_MICROSECOND_INTERVALS
-		uint64_t sampled_ms = (decision.elapsed_us + 500u) / 1000u;
-#else
-		uint64_t sampled_ms = decision.elapsed_ms;
-#endif
+		// The same rounded millisecond the verdict used, so the histogram can never
+		// describe a different interval than the one that was judged.
+		const uint64_t sampled_ms = decision.elapsed_ms;
 
 		if (sampled_ms <= (uint64_t)SIGNAL_RING_SAMPLE_MAX_MS)
 		{
@@ -535,16 +579,19 @@ static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_
 		// written on the UI thread after the hook has returned.
 		if (app->prefs.log_blocks && app->log_queue_ready)
 		{
-			uint32_t threshold = app->debounce.buttons[event->button].thresholdMs;
-
 			// Guard the subtraction: a timestamp older than the captured base would
 			// wrap into a gigantic elapsed value and poison the log timestamps
 			uint64_t elapsed = (event->timestamp >= app->log_base_tick)
 								   ? (event->timestamp - app->log_base_tick)
 								   : 0;
 
-			if (block_log_push(&app->log_queue, event->button, event->is_down, elapsed, threshold,
-							   program))
+			// The dwell the chatter rule read, taken from the engine's own state:
+			// logging "chatter=yes" without the number behind it leaves the 12 ms
+			// line untestable, which is the whole reason this field exists.
+			const ButtonDebounceData *button_state = &app->debounce.buttons[event->button];
+
+			if (block_log_push(&app->log_queue, event->button, event->is_down, elapsed, &decision,
+							   button_state->lastDwellUs, button_state->hasDwell, program))
 				app->log_flush_requested = true;
 		}
 
@@ -564,7 +611,15 @@ static LRESULT CALLBACK OnMouseHookCallback(const MouseEvent *event, void *user_
 	}
 
 	// Event should pass through
-	return CallNextHookEx(NULL, 0, 0, 0);
+	//
+	// Return 0, not CallNextHookEx: this callback runs inside LowLevelMouseProc,
+	// and that procedure is the one that advances the chain with the real
+	// nCode/wParam/lParam. A second call here is at best redundant; with a NULL
+	// hook handle and zeroed arguments it is also a pattern that a downstream hook
+	// cannot tell apart from a real event (nCode 0 is HC_ACTION, lParam NULL).
+	// A runtime probe with a second low-level hook saw no such call arrive, so the
+	// crash risk is unproven - but the chain belongs to the procedure either way.
+	return 0;
 }
 
 // Check whether now is a bad moment for a balloon
@@ -779,8 +834,11 @@ static void FillCapabilityInputs(CapabilityInputs *caps)
 		samples += signal_ring_samples(&g_app.signals, i);
 	caps->learning_has_samples = samples > 0;
 
+	// Not the locking getter: FillCapabilityInputs runs inside the crash handler
+	// as well, where the lock may be held by the thread that just died - or by a
+	// UI thread stuck inside GetLongPathNameW. See context_filter.h.
 	caps->context_active =
-		context_filter_get_mode(&g_app.context_filter) != CONTEXT_MODE_ALL;
+		context_filter_mode_for_report(&g_app.context_filter) != CONTEXT_MODE_ALL;
 	caps->context_started = context_service_is_running(&g_app.context_service);
 	caps->context_paused = context_filter_is_paused(&g_app.context_filter, GetTickCount64());
 	caps->context_observed = g_app.context_service.observed != 0;
@@ -827,6 +885,18 @@ static void CollectSupportReport(SupportReport *report)
 	report->hook_active = IsHookActive();
 	report->hook_events = g_app.hook_events;
 	report->hook_recoveries = g_app.hook_recoveries;
+
+	{
+		const uint64_t now = GetTickCount64();
+		const uint64_t age = (g_app.hook_last_recovery_tick != 0 && now >= g_app.hook_last_recovery_tick)
+								 ? now - g_app.hook_last_recovery_tick
+								 : 0;
+
+		report->hook_last_recovery_age_ms = (uint32_t)(age > UINT32_MAX ? UINT32_MAX : age);
+	}
+
+	report->hook_busy_drops = (uint32_t)(g_app.trace.busy_dropped + g_app.history.busy_dropped);
+	report->anim_restarts = g_app.settings.anim_restarts;
 
 	report->injection_failures = debounce_injection_failures();
 	report->injection_refused = debounce_injection_refusals();
@@ -881,7 +951,7 @@ static void CollectSupportReport(SupportReport *report)
 // Build one bundle from the menu and tell the user where it landed
 static void ExportSupportBundle(void)
 {
-	// Static: the report is ~10 KB and the crash path must not touch the stack
+	// Static: the report is tens of KB and the crash path must not touch the stack
 	// more than it has to.
 	static SupportReport report;
 
@@ -993,6 +1063,15 @@ static bool InitializeApp(void)
 	// and then shows nothing at logon reads as broken, not as discreet
 	g_app.prefs.open_window_on_start = true;
 
+	// Rebuild the windows on a display-scale change unless the user asks to be
+	// consulted. The prompt exists for that case, not for every change.
+	g_app.prefs.auto_rebuild_windows = true;
+
+	// Ask before quitting. Default on: the tray's 退出 stops the protection, and a
+	// single misplaced click should not do that without a word. The question names
+	// the page where it can be turned off, so nobody has to hunt for the way out.
+	g_app.prefs.confirm_on_exit = true;
+
 	if (!settings_load(&g_app.debounce, &g_app.prefs))
 	{
 		// First run (or a fresh profile): enable every button so that the
@@ -1019,6 +1098,29 @@ static bool InitializeApp(void)
 
 	if (block_log_init(&g_app.log_queue))
 		g_app.log_queue_ready = true;
+
+	// Retention and the column note run before anything is appended.
+	//
+	// A folder that grows without a bound is the one thing a portable program must
+	// not do, and the note explains columns a reader has no other way to learn -
+	// both belong to start-up, not to the first blocked click. The directory is only
+	// described here, never created: an empty Log folder on a program that has
+	// logged nothing is clutter.
+	{
+		wchar_t log_dir[512];
+
+		if (block_log_describe_directory(log_dir, ARRAYSIZE(log_dir)) &&
+			GetFileAttributesW(log_dir) != INVALID_FILE_ATTRIBUTES)
+		{
+			block_log_prune(log_dir, BLOCK_LOG_KEEP_DAYS);
+			block_log_write_schema_note(log_dir);
+		}
+	}
+
+	// The day whose files are already pruned, so the first batch does not walk the
+	// folder again.
+	block_log_format_day(0, &g_app.log_base_time, g_app.log_pruned_day,
+						 ARRAYSIZE(g_app.log_pruned_day));
 
 	signal_ring_init(&g_app.signals);
 
@@ -1254,6 +1356,13 @@ static void ShutdownApp(void)
 	// Stop watching before anything it reads is torn down. Bounded internally:
 	// a shutdown must never wait on the watchdog.
 	hang_watchdog_stop();
+
+	// The settings shell owns a modal relationship with the check-up window: it
+	// disables its owner on open and re-enables it on WM_DESTROY. Destroying the
+	// owner first would leave the shell re-enabling a window that no longer
+	// exists, so the shell is closed first, as an explicit step rather than as a
+	// side effect of its owner going away.
+	settings_shell_close(&g_app.settings_ui);
 
 	// Close the optional settings window before the modules it reads disappear
 	settings_window_close(&g_app.settings);
@@ -1575,6 +1684,7 @@ static void RecoverHook(void)
 	}
 
 	g_app.hook_recoveries++;
+	g_app.hook_last_recovery_tick = GetTickCount64();
 	UpdateTrayTooltip();
 
 	// The hook can be dropped while the user works in an elevated window, where
@@ -1660,6 +1770,20 @@ static void FlushLogQueue(void)
 										   batch, (size_t)filled);
 
 		g_app.log_written += (uint32_t)done;
+
+		// Prune once per calendar day, not once per batch: the check is a string
+		// compare, but the prune itself walks the folder and this thread also serves
+		// the mouse hook.
+		if (done > 0)
+		{
+			wchar_t day[16];
+
+			if (block_log_format_day(batch[done - 1].elapsed_ms, &g_app.log_base_time, day,
+									 ARRAYSIZE(day)) &&
+				wcscmp(day, g_app.log_pruned_day) != 0 &&
+				block_log_prune(g_app.log_directory, BLOCK_LOG_KEEP_DAYS))
+				StringCchCopyW(g_app.log_pruned_day, ARRAYSIZE(g_app.log_pruned_day), day);
+		}
 
 		if (done < (size_t)filled)
 		{
@@ -1854,18 +1978,39 @@ static void BuildSnapshot(AppSnapshot *snapshot, void *user)
 	StringCchCopyW(snapshot->log_directory, ARRAYSIZE(snapshot->log_directory), app->log_directory);
 }
 
-// Toggle enable/disable all buttons
-static void ToggleEnableAll(void)
+// Apply an absolute target, rather than flipping what is current.
+//
+// The tray works by flipping - a menu item toggles the state the user is looking
+// at, and nothing else writes that field in the same breath. The settings window
+// is different: its pages are committed one after another, so the master switch
+// and a per-button switch can both touch the same array within one commit.
+// Flipping there means the second write silently undoes the first.
+static void ApplyAllMonitored(bool enabled)
 {
-	bool enable = !debounce_is_any_monitored(&g_app.debounce);
-
-	app_controller_set_all_monitored(&g_app.controller, enable);
+	app_controller_set_all_monitored(&g_app.controller, enabled);
 	SaveSettings();
 	UpdateTrayTooltip();
 
 #ifndef NDEBUG
-	LOG_INFO(&g_app.logger, "All buttons %s", enable ? "enabled" : "disabled");
+	LOG_INFO(&g_app.logger, "All buttons %s", enabled ? "enabled" : "disabled");
 #endif
+}
+
+static void ApplyMonitored(MouseButton button, bool monitored)
+{
+	app_controller_set_monitored(&g_app.controller, button, monitored);
+	SaveSettings();
+	UpdateTrayTooltip();
+
+#ifndef NDEBUG
+	LOG_INFO(&g_app.logger, "Button %d %s", (int)button, monitored ? "enabled" : "disabled");
+#endif
+}
+
+// Toggle enable/disable all buttons
+static void ToggleEnableAll(void)
+{
+	ApplyAllMonitored(!debounce_is_any_monitored(&g_app.debounce));
 }
 
 // Toggle individual button
@@ -1874,15 +2019,7 @@ static void ToggleButton(MouseButton button)
 	if (button < 0 || button >= MOUSE_BUTTON_COUNT)
 		return;
 
-	bool current_state = g_app.debounce.buttons[button].isMonitored;
-	app_controller_set_monitored(&g_app.controller, button, !current_state);
-
-	SaveSettings();
-	UpdateTrayTooltip();
-
-#ifndef NDEBUG
-	LOG_INFO(&g_app.logger, "Button %d %s", (int)button, !current_state ? "enabled" : "disabled");
-#endif
+	ApplyMonitored(button, !g_app.debounce.buttons[button].isMonitored);
 }
 
 // Toggle hybrid heuristic (Smart Drag Protection)
@@ -1914,8 +2051,12 @@ static void ToggleHybridHeuristic(void)
 // Toggle "start with Windows"
 static void ToggleAutostart(void)
 {
+	// Through the controller, so the settings window - the second view of the same
+	// state - is told. Written straight to the Run key it was invisible there until
+	// the window was reopened, and "the tray says one thing, the window another" is
+	// exactly the class of bug the controller was built to end.
 	bool enable = !autostart_is_enabled();
-	LONG result = autostart_set_enabled(enable);
+	LONG result = app_controller_set_autostart(&g_app.controller, enable);
 
 	if (result != ERROR_SUCCESS)
 	{
@@ -1933,7 +2074,10 @@ static void ToggleAutostart(void)
 // is the kind of small betrayal that makes a program feel unpredictable.
 static void ToggleOpenOnStart(void)
 {
-	g_app.prefs.open_window_on_start = !g_app.prefs.open_window_on_start;
+	// Through the controller: this used to write the field directly, which is what
+	// left the settings window showing the old value until it was reopened.
+	app_controller_set_open_window_on_start(&g_app.controller,
+										   !g_app.prefs.open_window_on_start);
 
 	// The Run entry is what carries the --autostart flag, so it has to be current
 	// the moment the preference changes. Without this rewrite the flag would only
@@ -1953,6 +2097,34 @@ static void ToggleOpenOnStart(void)
 #ifndef NDEBUG
 	LOG_INFO(&g_app.logger, "Open window at start-up %s",
 			 g_app.prefs.open_window_on_start ? "enabled" : "disabled");
+#endif
+}
+
+// Whether a display-scale change rebuilds the windows on its own.
+//
+// Read at the moment the change arrives, so there is no second copy of the state
+// to keep in sync; the checkbox only flips this value.
+static void ToggleAutoRebuild(void)
+{
+	g_app.prefs.auto_rebuild_windows = !g_app.prefs.auto_rebuild_windows;
+	SaveSettings();
+
+#ifndef NDEBUG
+	LOG_INFO(&g_app.logger, "Auto rebuild on scale change %s",
+			 g_app.prefs.auto_rebuild_windows ? "enabled" : "disabled");
+#endif
+}
+
+// Ask before quitting, or stop asking
+static void ToggleConfirmExit(void)
+{
+	// Through the controller: the settings window listens to it, so the checkbox
+	// shows the new value as soon as it is clicked rather than on the next reopen.
+	app_controller_set_confirm_on_exit(&g_app.controller, !g_app.prefs.confirm_on_exit);
+	SaveSettings();
+
+#ifndef NDEBUG
+	LOG_INFO(&g_app.logger, "Confirm on exit %s", g_app.prefs.confirm_on_exit ? "enabled" : "disabled");
 #endif
 }
 
@@ -1979,7 +2151,12 @@ static void ApplyPreset(const PresetConfig *preset, bool save)
 #endif
 }
 
-// Restore every setting to its default value
+// Restore the protection and diagnostic settings to their defaults
+//
+// Not "every setting": the language and the two start-up preferences are left as
+// the user set them, and the confirmation text says so after this one was pointed
+// out. Re-enabling "show the window at logon" for someone who turned it off is a
+// surprise, not a reset.
 static void RestoreDefaults(void)
 {
 	if (MessageBoxW(UiDialogOwner(), lang_str(STR_CONFIRM_RESTORE), lang_str(STR_APP_NAME),
@@ -1997,7 +2174,7 @@ static void RestoreDefaults(void)
 	app_controller_set_log_blocks(&g_app.controller, false);
 	app_controller_set_learning(&g_app.controller, false);
 	app_controller_reset_context(&g_app.controller);
-	context_filter_set_pause(&g_app.context_filter, 0, 0);
+	app_controller_set_pause(&g_app.controller, 0);
 	learning_service_stop(&g_app.learning);
 	signal_ring_init(&g_app.signals);
 
@@ -2138,6 +2315,19 @@ static bool RegisterInvisibleClass(const HINSTANCE hInstance)
 // of any future change to one of them.
 //
 // They still live in this file on purpose: they drive AppState directly, and
+// The question the exit entry asks
+//
+// Yes is the second button on purpose: Enter and the default focus must not quit a
+// program whose whole job is to keep running. The owner is whichever of our windows
+// is topmost, so the box appears over the window the user is looking at instead of
+// at the hidden message window's default position.
+static bool ConfirmExit(void)
+{
+	return MessageBoxW(UiDialogOwner(), lang_str(STR_CONFIRM_EXIT_TEXT),
+					   lang_str(STR_CONFIRM_EXIT_TITLE),
+					   MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST) == IDYES;
+}
+
 // SaveSettings / ShowContextAddResult / the Toggle* helpers are all local. The
 // AppState parameter is not decoration - a later move to another file becomes a
 // mechanical rename instead of a rewrite.
@@ -2151,6 +2341,12 @@ static bool HandleMenuCommand(AppState *app, HWND hWnd, UINT menu_id)
 	}
 	if (menu_id == IDM_EXIT)
 	{
+		// Ask first, when the user asked to be asked. The question's answer is the
+		// only thing that changes here: declining leaves everything as it was, and
+		// the dialog itself says where the question can be silenced.
+		if (preferences_confirm_exit(&app->prefs) && !ConfirmExit())
+			return true;
+
 		PostMessage(hWnd, WM_CLOSE, 0, 0);
 		return true;
 	}
@@ -2183,6 +2379,16 @@ static bool HandleMenuCommand(AppState *app, HWND hWnd, UINT menu_id)
 	if (menu_id == IDM_TOGGLE_LOG)
 	{
 		ToggleLogBlocks();
+		return true;
+	}
+	if (menu_id == IDM_TOGGLE_AUTO_REBUILD)
+	{
+		ToggleAutoRebuild();
+		return true;
+	}
+	if (menu_id == IDM_TOGGLE_CONFIRM_EXIT)
+	{
+		ToggleConfirmExit();
 		return true;
 	}
 	if (menu_id == IDM_OPEN_LOG_FOLDER)
@@ -2343,7 +2549,7 @@ static bool HandleListCommand(AppState *app, HWND hWnd, UINT menu_id)
 	// instead of doing nothing if anything ever posts the old id.
 	if (menu_id == IDM_PAUSE_CONTEXT || menu_id == IDM_PAUSE_RESUME)
 	{
-		context_filter_set_pause(&app->context_filter, 0, 0);
+		app_controller_set_pause(&app->controller, 0);
 		return true;
 	}
 
@@ -2377,8 +2583,7 @@ static bool HandleListCommand(AppState *app, HWND hWnd, UINT menu_id)
 			minutes = (uint32_t)value;
 		}
 
-		context_filter_set_pause(&app->context_filter, GetTickCount64(),
-								 minutes * 60u * 1000u);
+		app_controller_set_pause(&app->controller, minutes);
 		return true;
 	}
 
@@ -2445,8 +2650,8 @@ static bool HandleListCommand(AppState *app, HWND hWnd, UINT menu_id)
 		if (!snapshot.recent_path[0])
 			return true;
 
-		ContextAddResult result = context_filter_add_path(&app->context_filter, list,
-														  snapshot.recent_path);
+		ContextAddResult result = app_controller_add_context_path(&app->controller, list,
+																 snapshot.recent_path);
 
 		if (result == CONTEXT_ADD_OK)
 		{
@@ -2621,6 +2826,79 @@ static bool HandleLearningCommand(AppState *app, UINT menu_id)
 	return false;
 }
 
+// SPI_SETLOGICALDPIOVERRIDE: absent from the SDK headers, but it is the value the
+// shell broadcasts when the user moves the scaling slider - measured here, arriving
+// twice per change together with SPI_SETWORKAREA. The process is PerMonitorV2 and
+// the per-monitor APIs know the new DPI, but nothing tells the window procedure
+// when to re-lay out; this broadcast is that signal.
+#ifndef SPI_SETLOGICALDPIOVERRIDE
+#define SPI_SETLOGICALDPIOVERRIDE 0x009F
+#endif
+
+// Destroy and re-create the windows at the new scale.
+//
+// A PerMonitorV2 window keeps the layout it was built with; scaling it by hand is
+// the option this design rejected (two ratios, rounding errors, a second font set).
+// Re-creating goes through the dialog manager's own DPI conversion, so there is
+// only one ratio in play.
+static void RebuildWindowsForDpi(void)
+{
+	g_dpi_rebuild_pending = false;
+	g_last_dpi_rebuild_tick = GetTickCount64();
+
+	// About and Help run their own modal loops. Destroying the frame under one of
+	// them would destroy the window that loop belongs to, so they are left alone -
+	// the design's "do not handle them" is implemented as "do not rebuild under
+	// them". A restart covers that rare case.
+	if (about_window_is_open() || help_window_is_open())
+		return;
+
+	const bool checkup_open = g_app.settings.hwnd && IsWindow(g_app.settings.hwnd);
+	const bool checkup_visible = checkup_open && IsWindowVisible(g_app.settings.hwnd);
+	const bool shell_open = settings_shell_is_open(&g_app.settings_ui);
+
+	if (!checkup_open && !shell_open)
+		return;
+
+	// A draft lives in the controls, so it cannot survive the rebuild. Ask first;
+	// a No keeps the window and the draft exactly as they are.
+	if (shell_open && !settings_shell_confirm_discard(&g_app.settings_ui))
+		return;
+
+	// The shell disables its owner while it is up and re-enables it from its own
+	// WM_DESTROY. Destroying the owner first would leave it enabling a window that
+	// no longer exists - the order this project already paid for once.
+	if (shell_open)
+		settings_shell_close(&g_app.settings_ui);
+
+	if (checkup_open)
+		settings_window_close(&g_app.settings);
+
+	// A window hidden in the tray is not re-created now: the next open builds it at
+	// the new DPI anyway, and reopening it would contradict the user's last action.
+	if (checkup_visible)
+		OpenCheckupWindow();
+
+	// Put the settings window back on the rebuilt frame. Posted, not called: that
+	// path expects the check-up window to be fully created and re-enters the same
+	// command the 设置 button sends.
+	if (shell_open)
+		PostMessageW(g_app.hWnd, WM_COMMAND, IDM_OPEN_SETTINGS_WINDOW, 0);
+}
+
+// One rebuild per change, not per broadcast.
+static void RequestDpiRebuild(void)
+{
+	const uint64_t now = GetTickCount64();
+
+	if (g_dpi_rebuild_pending ||
+		(g_last_dpi_rebuild_tick != 0 && now - g_last_dpi_rebuild_tick < 1000))
+		return;
+
+	g_dpi_rebuild_pending = true;
+	PostMessageW(g_app.hWnd, WM_APP_REBUILD_WINDOWS, 0, 0);
+}
+
 static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
 	switch (uMsg)
@@ -2637,19 +2915,11 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		{
 			debounce_check_deferred_releases(&g_app.debounce);
 
-			// Stop polling as soon as there is nothing left to release
+			// Stop polling as soon as there is nothing left to release. The pair of
+			// flags that say "can defer" and "a timer is running" is changed in one
+			// place only, so the two cannot disagree here.
 			if (!debounce_has_pending_work(&g_app.debounce))
-			{
-				KillTimer(hWnd, TIMER_DEFERRED_RELEASE);
-				g_app.deferred_timer_armed = false;
-
-				// "Can defer" and "a timer is running" have to be one fact. Leaving
-				// this true while the timer is gone is what let a release be held
-				// with nothing left to deliver it: the engine deferred, the system
-				// kept the button down, and the pointer dragged a window with it.
-				debounce_set_defer_available(&g_app.debounce, false);
-				trace_lifecycle(TRACE_LIFE_TIMER_STOP);
-			}
+				deferred_timer_disarm();
 		}
 		else if (wParam == TIMER_WATCHDOG && g_app.hook_ready)
 		{
@@ -2775,14 +3045,127 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		return 0;
 	}
 
+	case WM_APP_REBUILD_WINDOWS:
+		RebuildWindowsForDpi();
+		return 0;
+
+	case WM_APP_RESTART:
+	{
+		// Release the mutex before the replacement starts: with it still held the
+		// new process would take the "already running" path and exit, leaving
+		// nothing behind. No DPI path posts this any more - the windows rebuild in
+		// place - but this is still the only correct way to hand the process over.
+		wchar_t path[MAX_PATH];
+
+		if (!GetModuleFileNameW(NULL, path, ARRAYSIZE(path)))
+			return 0;
+
+		if (g_app.mutex)
+		{
+			ReleaseMutex(g_app.mutex);
+			CloseHandle(g_app.mutex);
+			g_app.mutex = NULL;
+		}
+
+		STARTUPINFOW si;
+		PROCESS_INFORMATION pi;
+
+		ZeroMemory(&si, sizeof(si));
+		si.cb = sizeof(si);
+
+		// The normal way out, so the tray icon and the hook are removed here
+		// rather than left to the new process to overwrite.
+		if (CreateProcessW(path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+		{
+			CloseHandle(pi.hProcess);
+			CloseHandle(pi.hThread);
+		}
+
+		PostMessageW(g_app.hWnd, WM_CLOSE, 0, 0);
+		return 0;
+	}
+
+	case WM_APP_SET_ALL_MONITORED:
+		// The settings window's master switch, carrying the state the user ticked.
+		// No validation needed beyond the message itself: it is a flag, and
+		// anything non-zero means on.
+		ApplyAllMonitored(lParam != 0);
+		return 0;
+
+	case WM_APP_SET_MONITORED:
+	{
+		const int button = (int)wParam;
+
+		// Same reasoning as the threshold message: the index crosses a window
+		// boundary, and an out-of-range one would index the array in the
+		// controller with no feedback to the window that sent it.
+		if (button >= 0 && button < MOUSE_BUTTON_COUNT)
+			ApplyMonitored((MouseButton)button, lParam != 0);
+
+		return 0;
+	}
+
+	case WM_SETTINGCHANGE:
+	{
+		if (wParam != SPI_SETLOGICALDPIOVERRIDE)
+			break;
+
+		// The icon itself survives the notification-area rebuild; what does not
+		// survive is its NOTIFYICON_VERSION_4 negotiation. Measured on 2026-12-05:
+		// after a change every click arrived as WM_LBUTTONUP/WM_RBUTTONUP instead of
+		// NIN_SELECT/WM_CONTEXTMENU, and the 500 ms "restore" had deleted an icon
+		// the shell had just accepted - widening the rebuild window instead of
+		// closing it. So the version is re-asserted, never the registration.
+		//
+		// Once per change is enough; this broadcast can arrive twice, and asking
+		// the same icon twice buys nothing.
+		static uint64_t last_version_tick = 0;
+
+		const uint64_t version_now = GetTickCount64();
+
+		if (last_version_tick == 0 || version_now - last_version_tick > 500)
+		{
+			last_version_tick = version_now;
+			(void)tray_icon_reassert_version(&g_app.tray_icon);
+		}
+
+		// The windows were built at the old scale. Rebuild them once, after this
+		// broadcast has been fully handled - the rebuild destroys them, and doing
+		// that from inside a window procedure is the reentrancy the design warns
+		// about.
+		if (g_app.prefs.auto_rebuild_windows)
+		{
+			RequestDpiRebuild();
+			break;
+		}
+
+		// Opted out: offer the restart the program used before the rebuild existed.
+		// Debounced because the broadcast arrives twice, and the modal loop below
+		// still dispatches the second one.
+		static uint64_t last_prompt_tick = 0;
+
+		const uint64_t prompt_now = GetTickCount64();
+
+		if (last_prompt_tick != 0 && prompt_now - last_prompt_tick < 3000)
+			break;
+
+		last_prompt_tick = prompt_now;
+
+		if (MessageBoxW(hWnd, lang_str(STR_DPI_RESTART_HINT), lang_str(STR_SETTINGS_WINDOW_TITLE),
+						MB_OKCANCEL | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND) == IDOK)
+			PostMessageW(hWnd, WM_APP_RESTART, 0, 0);
+
+		break;
+	}
+
 	case WM_NOTIFYICON:
 	{
-		UINT notification = LOWORD(lParam);
+		const TrayNotification notification = tray_notification_classify(LOWORD(lParam));
 
 		// Right click is the menu, and only the menu. Opening a menu on a left
 		// click is what a right-click menu is for, and it made the icon feel
 		// backwards: the window is the main window, the menu is an accessory.
-		if (notification == WM_CONTEXTMENU)
+		if (notification == TRAY_NOTIFY_MENU)
 		{
 			ShowContextMenu(hWnd, GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam));
 			return 0;
@@ -2792,14 +3175,13 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		// window: only the second click of a double click opens it. The shell
 		// reports both clicks as NIN_SELECT, so the pair is told apart by the gap
 		// against the system double click time.
-		if (notification == NIN_SELECT)
+		if (notification == TRAY_NOTIFY_SELECT)
 		{
 			uint64_t now = GetTickCount64();
 			uint64_t previous = g_app.tray_last_select_tick;
 			g_app.tray_last_select_tick = now;
 
-			if (previous != 0 && now >= previous &&
-				(now - previous) <= (uint64_t)GetDoubleClickTime())
+			if (tray_select_is_double(previous, now, GetDoubleClickTime()))
 			{
 				// Consumed: a third click starts a new pair instead of reopening
 				g_app.tray_last_select_tick = 0;
@@ -2809,8 +3191,10 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			return 0;
 		}
 
-		// Keyboard activation has no second click to wait for
-		if (notification == NIN_KEYSELECT)
+		// Keyboard activation and the balloon click have no second click to wait
+		// for: both open the window at once. The balloon says the window went to
+		// the tray, so a menu there would be a non sequitur.
+		if (notification == TRAY_NOTIFY_SHOW)
 		{
 			OpenCheckupWindow();
 			return 0;
@@ -2819,19 +3203,36 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		// The shell may ask just before the hover text is shown; refresh it so a
 		// hover never displays an outdated blocked count. Not all shells send it,
 		// which is why the text is also refreshed after the menu closes.
-		if (notification == NIN_POPUPOPEN)
+		if (notification == TRAY_NOTIFY_REFRESH_TIP)
 		{
 			UpdateTrayTooltip();
 			return 0;
 		}
 
-		// The balloon says the window went to the tray, so clicking it brings the
-		// window back. A menu would be a non sequitur here.
-		if (notification == NIN_BALLOONUSERCLICK)
+		// A shell that would not take NOTIFYICON_VERSION_4 reports raw mouse
+		// messages instead of NIN_* codes. Measured on 2026-12-05: after a scaling
+		// change the icon could stay on the old protocol for good - every click
+		// arrived as WM_LBUTTONUP/WM_RBUTTONUP and the version call kept answering
+		// FALSE. The icon is alive in that state, so ignoring its messages makes a
+		// working tray look dead. Both protocols are therefore answered here.
+		if (LOWORD(lParam) == WM_LBUTTONDBLCLK)
 		{
 			OpenCheckupWindow();
 			return 0;
 		}
+
+		// In the old protocol wParam carries the icon id, not the cursor, so the
+		// menu position has to come from the cursor itself.
+		if (LOWORD(lParam) == WM_RBUTTONUP)
+		{
+			POINT cursor;
+
+			if (GetCursorPos(&cursor))
+				ShowContextMenu(hWnd, cursor.x, cursor.y);
+
+			return 0;
+		}
+
 		break;
 	}
 
@@ -3092,6 +3493,12 @@ int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 
 	if (trace_requested && trace_start())
 		trace_lifecycle(TRACE_LIFE_APP_START);
+
+	// Pin the scale we started at, before anything paints. ui_dpi() caches on its
+	// first call, and if that first call happened after a scaling change the cache
+	// would already hold the new value - the DPI notice compares against this
+	// cache, so it would never see a difference and stay silent.
+	(void)ui_dpi();
 
 	g_app.hInstance = hInstance;
 

@@ -147,3 +147,8 @@ void help_window_close(void)
 	if (g_help_window && IsWindow(g_help_window))
 		PostMessageW(g_help_window, WM_CLOSE, 0, 0);
 }
+
+bool help_window_is_open(void)
+{
+	return g_help_window && IsWindow(g_help_window);
+}

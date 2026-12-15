@@ -80,6 +80,11 @@ bool context_path_matches(const wchar_t *rule, const wchar_t *full_path, const w
 
 	// Short (8.3) names can differ between the file dialog and the process
 	// path, so fall back to the long form before giving up.
+	//
+	// Known gap, left as is: the reverse does not work - a rule stored as a short
+	// name will not match the long path the process reports. Short names only reach
+	// the list from an older registry value or a hand-edited rule, and rewriting
+	// every rule on load to fix a case nobody has reported is the larger risk.
 	wchar_t long_path[CONTEXT_PATH_CHARS];
 	DWORD length = GetLongPathNameW(full_path, long_path, ARRAYSIZE(long_path));
 	if (length > 0 && length < ARRAYSIZE(long_path))
@@ -386,6 +391,25 @@ ContextMode context_filter_get_mode(ContextFilter *filter)
 	AcquireSRWLockShared(&filter->lock);
 	ContextMode mode = filter->policy.mode;
 	ReleaseSRWLockShared(&filter->lock);
+
+	if (mode < CONTEXT_MODE_ALL || mode >= CONTEXT_MODE_COUNT)
+		mode = CONTEXT_MODE_ALL;
+
+	return mode;
+}
+
+ContextMode context_filter_mode_for_report(const ContextFilter *filter)
+{
+	if (!filter)
+		return CONTEXT_MODE_ALL;
+
+	// The same lock-free read signal_ring_class_samples uses: comparand and
+	// exchange are both zero, so a non-zero value is left alone and a zero is
+	// written back over itself. The cast only drops const for the API signature.
+	// context_filter_get_mode above is still the right call everywhere that can
+	// afford to wait; this one exists for the threads that cannot.
+	ContextMode mode =
+		(ContextMode)InterlockedCompareExchange((volatile LONG *)&filter->policy.mode, 0, 0);
 
 	if (mode < CONTEXT_MODE_ALL || mode >= CONTEXT_MODE_COUNT)
 		mode = CONTEXT_MODE_ALL;

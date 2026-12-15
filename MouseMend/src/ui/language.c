@@ -38,30 +38,24 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_OPEN_LOG_FOLDER] = L"Open blocked clicks folder",
 	[STR_OPEN_SETTINGS] = L"Check-up...",
 	[STR_SETTINGS_TITLE] = L"MouseMend v%s \u2014 Mouse Check-up Repair Tool",
-	[STR_GROUP_STATS] = L"Blocked false clicks",
+	[STR_GROUP_STATS] = L"Blocked this session",
 	[STR_GROUP_TEST] = L"Click test",
-	[STR_GROUP_DIAG] = L"Self check",
 	[STR_STATUS_OK] = L"Protection is on - your mouse is being watched",
 	[STR_STATUS_BAD] = L"Protection is NOT running - please restart MouseMend",
 	[STR_STATUS_RECOVERED_FMT] = L"%s (Windows paused it %u times, already restored)",
-	[STR_DIAG_HINT] = L"If something looks wrong, send this text to the author.",
 	[STR_TEST_HINT] = L"Click in this box a few times\nOne click is one row: gap is release to press",
 	[STR_STATS_EMPTY] = L"Nothing blocked yet - which is normal for a mouse that does not double click.",
-	[STR_REFRESH] = L"Refresh",
 	[STR_CLOSE] = L"Close",
 	[STR_HOOK_RECOVERED] = L"Windows briefly paused the protection a moment ago. It is running again - only a few seconds were affected.",
 	[STR_LOG_DIR_UNAVAILABLE] = L"The folder where MouseMend lives is read-only, so blocked clicks cannot be saved there. Move MouseMend to another folder (for example D:\\ or your desktop) and try again.",
 	[STR_RESTORE_DEFAULTS] = L"Restore Defaults",
-	[STR_CONFIRM_RESTORE] = L"Restore every setting to its default value?",
-	[STR_INTRO_TITLE] = L"MouseMend is running",
-	[STR_INTRO_TEXT] = L"MouseMend is protecting your mouse in the background - silence means it is working. If you cannot see the icon, click the ^ arrow next to the clock. Right-click the icon to configure it, or turn on Advanced > notifications to see each blocked click.",
+	[STR_CONFIRM_RESTORE] = L"Reset thresholds, switches, lists and learning to defaults? This cannot be undone.",
 	[STR_MS_FMT] = L"%d ms",
 	[STR_PX_FMT] = L"%d px",
 	[STR_LANGUAGE] = L"Language",
 	[STR_MENU_CUSTOM] = L"Custom...",
 	[STR_ABOUT] = L"About MouseMend",
 	[STR_MENU_ABOUT_FMT] = L"About MouseMend %s...",
-	[STR_WEBSITE] = L"Website",
 	[STR_EXIT] = L"Exit",
 	[STR_TOOLTIP_ON] = L"Protection enabled",
 	[STR_TOOLTIP_PARTIAL] = L"Partial protection",
@@ -116,7 +110,7 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_TIP_LOG_DIR] = L"Blocked clicks only, and only while \"Save blocked clicks to a file\" is on in the tray menu (Advanced).",
 	[STR_STATS_SUMMARY_FMT] = L"%I32u blocked - %I32u clicks - gap %I32u-%I32u avg %I32u",
 	[STR_STATS_CLICKS_FMT] = L"%I32u blocked - %I32u clicks",
-	[STR_GROUP_STATS_NEAR_FMT] = L"Blocked (%I32u near miss)",
+	[STR_GROUP_STATS_NEAR_FMT] = L"This window (%I32u near miss)",
 	[STR_BLOCKED_NONE] = L"Nothing blocked yet - good news",
 	[STR_EVIDENCE_HEADER] = L"--- suspected false clicks ---",
 	[STR_EVIDENCE_NONE] = L"No suspicious click so far.",
@@ -124,7 +118,6 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_EVIDENCE_ENGINE_FMT] = L" (engine judged by %I32u ms)",
 
 	[STR_ABOUT_VERSION_FMT] = L"Version %s",
-	[STR_ABOUT_ORIGIN_FMT] = L"started from %s",
 	[STR_ABOUT_DESC] = L"Fixes a worn mouse switch in software: a contact that bounces no longer turns one click into two, and a wheel that flips direction within the threshold no longer scrolls back. Nothing is installed and nothing is collected. It reads and filters input that has already happened - it never creates input of its own, apart from releasing a button it held back.",
 	[STR_ABOUT_FEATURES] =
 		L"What it does\n"
@@ -143,7 +136,6 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 		L"  - A suppressed click is gone: the system never sees it\n"
 		L"  - A drag shorter than the hold time is not protected\n"
 		L"  - Games that hide raw input may bypass the hook entirely",
-	[STR_ABOUT_WEBSITE_BUTTON] = L"Origin page",
 	[STR_ABOUT_CLOSE_BUTTON] = L"Close",
 
 	[STR_FILTER_HINT] = L"Clear All first, then pick one button on the right",
@@ -220,7 +212,29 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	// 这条规矩由 test_version_notes_budget 守着，超了会红——所以别再手数。
 	//
 	// 写什么：用户能感觉到的结果，一个版本一条；内部重构、注释、测试数量不算。
-		L"Only published versions are listed, newest first.\n"
+	[STR_VERSION_NOTES_TEXT] = L"Only published versions are listed, newest first.\n"
+		L"\n"
+		L"2.9.2  The click log says why: the interval the verdict compared, the reason,\n"
+		L"       and whether the previous press was a bounce. Files older than 30 days go.\n"
+		L"\n"
+		L"2.9.1  Quitting asks first instead of closing at once. A General option\n"
+		L"       controls it, and the question says where: Settings - General.\n"
+		L"\n"
+		L"2.9.0  Thresholds now mean what they say: 40, 50 and 60 ms block different\n"
+		L"       gaps, and the wheel's three settings differ too. A bounce near the line\n"
+		L"       is judged on the real interval, not on where it fell on a 16 ms clock.\n"
+		L"       Learning advice now offers times the filter can apply; old samples are\n"
+		L"       kept aside and counting starts fresh.\n"
+		L"\n"
+		L"2.8.2  The learning page is a table now, not a chart: same numbers, in words.\n"
+		L"       A full click history no longer drops the settings and health rows from\n"
+		L"       the report. Two shutdown and locking faults were fixed.\n"
+		L"\n"
+		L"2.8.0  A display scale change rebuilds the window in place; a General option\n"
+		L"       can ask first. Tray icon keeps working after scaling, the status bar and\n"
+		L"       log text follow the scale, and Restore Defaults is readable again.\n"
+		L"       The program lists and the learning chart fill their pages instead of\n"
+		L"       leaving a gap.\n"
 		L"\n"
 		L"2.7.0  A settings window: everything the tray does, with buttons and feel, the\n"
 		L"       program lists, self-learning with its histogram, and diagnostics.\n"
@@ -273,7 +287,6 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_HELP_CLOSE] = L"Close",
 	[STR_LEARNING] = L"Self-learning thresholds",
 	[STR_ADOPT_LEARNING] = L"Adopt all learning suggestions",
-	[STR_LEARNING_STATUS_FMT] = L"Learning: L %u / R %u / M %u ms (%u samples)",
 	// No duration in the label: this is the submenu title now, and the durations
 	// are the entries under it.
 	[STR_PAUSE_CONTEXT] = L"Pause filtering",
@@ -283,8 +296,6 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_PAUSE_30] = L"30 minutes",
 	[STR_PAUSE_CUSTOM] = L"Custom...",
 	[STR_PAUSE_PROMPT_FMT] = L"Pause filtering for %d to %d minutes:",
-	[STR_EXCLUDE_CURRENT] = L"Exclude / include the current program",
-	[STR_CONTEXT_STATUS_FMT] = L"Current program: %s",
 
 	[STR_WHITELIST_MODE] = L"Whitelist mode",
 	[STR_BLACKLIST_MODE] = L"Blacklist mode",
@@ -330,10 +341,7 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_CAP_STATE_UNKNOWN] = L"no data",
 	[STR_CAP_STATE_STALLED] = L"stopped",
 	[STR_CAP_STATE_DISABLED] = L"off",
-	[STR_CAP_TIP_FMT] = L"%s: %s",
 	[STR_CAP_LABEL_FMT] = L"%s %s",
-	[STR_STATUS_SHORT_OK] = L"Protected",
-	[STR_STATUS_SHORT_BAD] = L"Not protected",
 	[STR_STATUS_STRIP_OK] = L"Mouse protection on",
 	[STR_STATUS_STRIP_BAD] = L"Protection problem",
 	[STR_STATUS_STRIP_PAUSED_FMT] = L"Paused - %d:%02d left",
@@ -357,7 +365,6 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_SETTINGS_WINDOW_TITLE] = L"MouseMend settings",
 	[STR_SETTINGS_TAB_GENERAL] = L"General",
 	[STR_SETTINGS_ABOUT] = L"About",
-	[STR_SETTINGS_CLOSE] = L"Close",
 	[STR_SETTINGS_ENABLE] = L"Protect the mouse",
 	[STR_SETTINGS_PAUSE] = L"Pause",
 	[STR_SETTINGS_PAUSE_PAUSED] = L"Pause (paused now)",
@@ -370,6 +377,8 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_SETTINGS_OPEN_ON_START] = L"Open this window at start-up",
 	[STR_SETTINGS_NOTIFY] = L"Say something when a click is blocked",
 	[STR_SETTINGS_LOG] = L"Save blocked clicks to a file",
+	[STR_SETTINGS_AUTO_REBUILD] = L"Rebuild the window when the display scale changes",
+	[STR_SETTINGS_CONFIRM_EXIT] = L"Ask before quitting (do not close at once)",
 	[STR_SETTINGS_OPEN_LOG] = L"Open folder",
 	[STR_SETTINGS_OK] = L"OK",
 	[STR_SETTINGS_CANCEL] = L"Cancel",
@@ -381,6 +390,7 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_SETTINGS_DISCARD_FMT] = L"Discard %u unsaved change(s)?",
 	[STR_SETTINGS_APPLY_FAILED] = L"Some settings could not be saved and are still marked as unsaved.",
 	[STR_SETTINGS_TRAY_WON] = L"The tray icon changed a setting.\n\nThis window has been closed and the changes made here were not saved.",
+	[STR_DPI_RESTART_HINT] = L"Windows changed the display scaling.\n\nThis window was laid out for the old scale, so the controls no longer line up.\n\nOK - restart now and redraw at the new scale.\nCancel - keep working as it is.",
 	// "and", not "&": in a tab caption the ampersand is an accelerator marker and
 	// renders as an underline, so "Buttons & feel" came out as "Buttons  feel".
 	[STR_SETTINGS_TAB_THRESHOLDS] = L"Buttons and feel",
@@ -398,9 +408,6 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_LEARNING_SAMPLES_FMT] = L"Samples %u (chatter %u / clicks %u)",
 	[STR_LEARNING_VALUES_FMT] = L"Current %s, suggested %s",
 	[STR_LEARNING_NO_ADVICE] = L"Not enough samples yet",
-	[STR_LEARNING_CHART_CHATTER] = L"Chatter - the press before it lasted under 12 ms",
-	[STR_LEARNING_CHART_CLICK] = L"Clicks - the press before it was held by a hand",
-	[STR_LEARNING_SHADOW_FMT] = L"With %s: %u more press(es) blocked, %u kept",
 	[STR_LEARNING_CLEAR] = L"Clear learning data",
 	[STR_CONFIRM_CLEAR_LEARNING] = L"Delete every self-learning sample?\n\nThey are the only evidence behind the suggestion, and this cannot be undone.",
 
@@ -416,6 +423,78 @@ static const wchar_t *const STRINGS_EN[STR_COUNT] = {
 	[STR_CONTEXT_NOT_IN_LIST] = L"not in this list",
 	[STR_CONTEXT_FOREGROUND_FMT] = L"Current program: %s (%s)",
 	[STR_CONTEXT_FOREGROUND_UNKNOWN] = L"Current program: unknown - switch to it once and come back.",
+
+	// Hover hints. Written as answers to the question the caption raises, not as
+	// restatements of it: a hint that repeats the label wastes the only place the
+	// program has to explain itself without adding a paragraph to the page.
+	[STR_TIP_ENABLE] = L"Master switch. It reads Protection on only while at least one button is filtered. Turning it off does not remove the hook.",
+	[STR_TIP_PAUSE] = L"Pausing stops filtering only; the hook stays installed. The pause ends by itself when the time is up, and does not survive a restart.",
+	[STR_TIP_LANGUAGE] = L"Changes every caption at once: tray menu, this window, reports and the version notes.",
+	[STR_TIP_AUTOSTART] = L"Adds an entry under the current user's Run key. No administrator rights needed, nothing is installed. Independent of the option below.",
+	[STR_TIP_OPEN_ON_START] = L"Whether the check-up window opens at logon. Only meaningful together with \"start with Windows\".",
+	[STR_TIP_NOTIFY] = L"One notice per burst of blocks, with a count, instead of one per click.",
+	[STR_TIP_LOG] = L"Writes every block to a text log: program, coordinates, the gap it measured, the verdict.",
+	[STR_TIP_AUTO_REBUILD] = L"Rebuilds the windows when the display scale or resolution changes, instead of letting the text stretch.",
+	[STR_TIP_CONFIRM_EXIT] = L"Asks before the exit entry closes the program. Protection stops while it is not running.",
+	[STR_CONFIRM_EXIT_TITLE] = L"Quit MouseMend?",
+	[STR_CONFIRM_EXIT_TEXT] = L"Protection stops while the program is not running.\n\nThis question can be turned off in Settings - General.",
+	[STR_TIP_OPEN_LOG] = L"Opens the folder the log is written to. Works even when no log exists yet.",
+	[STR_TIP_MONITOR] = L"Off means this button is not filtered at all. Presses are still counted, so the check-up window keeps its numbers.",
+	[STR_TIP_THRESHOLD] = L"A gap shorter than this is treated as chatter and blocked (1-200 ms). A gap a hand could make should never be blocked.",
+	[STR_TIP_PRESET] = L"A preset only fills the sliders below. Nothing is written until OK, and Cancel leaves everything as it was.",
+	[STR_TIP_RELEASE] = L"After a drag, wait this long before delivering the release. 0 disables it. Off by default, because a held release changes what the system sees.",
+	[STR_TIP_DRAG] = L"A press counts as a drag only after the pointer has moved this far.",
+	[STR_TIP_HYBRID] = L"When on, a drag needs both a long hold and real movement. When off, the hold alone decides.",
+	[STR_TIP_MODE] = L"Filter every program: nothing is exempt. Whitelist only: only the listed programs are filtered. Except blacklist: the listed ones are never filtered.",
+	[STR_TIP_ADD_CURRENT] = L"Adds the program that was in front, and switches the mode when that is what makes the entry mean anything.",
+	[STR_TIP_ADD_FILE] = L"Pick an executable on disk and add its full path. Entries are paths, not names.",
+	[STR_TIP_REMOVE] = L"Removes the selected entry. Nothing on disk is touched.",
+	[STR_TIP_LIST] = L"Entries are full paths. A program that moved, or was reinstalled elsewhere, has to be added again.",
+	[STR_TIP_LEARN] = L"Records the gaps it sees. It never changes a threshold by itself - adopting a suggestion is a click you make.",
+	[STR_TIP_CHART] = L"Upper row: gaps too short to be a hand. Lower row: normal clicks. The line is where your threshold sits.",
+	[STR_TIP_ADOPT] = L"Writes the suggested value into this button's threshold and applies it at once.",
+	[STR_TIP_LEARN_CLEAR] = L"Clears the samples and starts counting again. The block counters are not touched.",
+	[STR_TIP_EXPORT] = L"One zip: the text report, the settings in force, health counters, and the dump when there was a crash.",
+	[STR_TIP_LOG_PANE] = L"Newest events first: program, button, direction, position, gap, verdict.",
+
+	// The learning chart. Read, not configured: the axis is what turns a shape into a
+	// measurement, and the two dashed lines were previously told apart by colour.
+	[STR_LEARNING_SCALE_FMT] = L"Scale %u clicks",
+	[STR_LEARNING_CURRENT_FMT] = L"Current %s",
+	[STR_LEARNING_SUGGESTED_FMT] = L"Suggested %s",
+	[STR_LEARNING_EMPTY_CHART] = L"No samples yet. Use the mouse normally for a while, then come back.",
+	[STR_LEARNING_AXIS_FMT] = L"Gap between two presses: left is too fast for a hand, right is normal clicks.",
+	[STR_LEARNING_THRESHOLD_FMT] = L"threshold %s",
+	[STR_LEARNING_IDLE_FMT] = L"Black line: current %s. Move the pointer over the chart to read a column.",
+	[STR_LEARNING_TABLE_RANGE] = L"Gap (ms)",
+	[STR_LEARNING_TABLE_CHATTER] = L"Chatter",
+	[STR_LEARNING_TABLE_CLICKS] = L"Clicks",
+	[STR_LEARNING_TABLE_MEANING] = L"What it means",
+	[STR_LEARNING_MEANING_BLOCKED] = L"held back: no hand can make a gap this short",
+	[STR_LEARNING_MEANING_OPEN] = L"let through, but %u bounces missed",
+	[STR_LEARNING_MEANING_HIT] = L"held back, but %u real clicks eaten",
+	[STR_LEARNING_MEANING_OK] = L"let through: normal clicks",
+	[STR_LEARNING_MEANING_MIXED] = L"threshold sits in this band: short held, long passed",
+	[STR_LEARNING_NO_SAFE_VALUE] = L"Enough samples, but bounces and real clicks overlap: no single threshold suits both.",
+	[STR_LEARNING_PAGE_FMT] = L"Page %u of %u",
+	[STR_LEARNING_SHOW_ALL] = L"Show all",
+	[STR_LEARNING_SHOW_ONE] = L"One page",
+	[STR_LEARNING_JUMP] = L"Go",
+	[STR_LEARNING_PAGE_INVALID] = L"Type a page number between 1 and %u.",
+	[STR_LEARNING_PAGE_BAD_TITLE] = L"Jump to page",
+	[STR_LEARNING_ALL_SHOWN] = L"All rows shown",
+	[STR_LEARNING_ADVICE_FMT] = L"Learned: move the threshold from %s to %s. Adopt all applies it.",
+	[STR_LEARNING_ADVICE_NONE] = L"Learned: the current setting already fits the samples.",
+
+	// The readout under the plot. The second line is the whole point of the chart:/n	// it answers "what would happen if I moved the threshold here" without the user
+	// having to change anything and look.
+	[STR_LEARNING_HOVER_IDLE] = L"Move the pointer to read a column; drag the black line to move the threshold; drag across the plot to zoom into that range; the wheel zooms; double-click resets.",
+	[STR_LEARNING_HOVER_FMT] = L"%u ms: chatter %u, clicks %u",
+	[STR_LEARNING_HOVER_WHATIF_FMT] = L"Threshold %s: %u more blocked, %u eaten",
+	[STR_LEARNING_PANEL_COUNT_FMT] = L"one column = %u ms, %u total",
+	[STR_LEARNING_PANEL_EMPTY] = L"no samples of this kind yet",
+	[STR_LEARNING_BIN_FMT] = L"%u-%u ms",
+	[STR_LEARNING_BIN_DETAIL_FMT] = L"%s: chatter %u, clicks %u",
 };
 
 // Simplified Chinese strings
@@ -448,30 +527,24 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_OPEN_LOG_FOLDER] = L"打开拦截记录文件夹",
 	[STR_OPEN_SETTINGS] = L"鼠标体检…",
 	[STR_SETTINGS_TITLE] = L"MouseMend v%s —— 鼠标体检修复工具",
-	[STR_GROUP_STATS] = L"已拦截的误触",
+	[STR_GROUP_STATS] = L"本窗口的误触",
 	[STR_GROUP_TEST] = L"测试区",
-	[STR_GROUP_DIAG] = L"自检",
 	[STR_STATUS_OK] = L"防护正常，正在保护你的鼠标",
 	[STR_STATUS_BAD] = L"防护没有生效，请重启 MouseMend",
 	[STR_STATUS_RECOVERED_FMT] = L"%s（被系统打断过 %u 次，已自动恢复）",
-	[STR_DIAG_HINT] = L"觉得不对劲时，把下面这段文字发给作者即可。",
 	[STR_TEST_HINT] = L"在这个方框里点几下，一次点击记 1 行\n间隔＝上次松开到这次按下，按住＝按下到松开",
 	[STR_STATS_EMPTY] = L"还没有拦截到误触——鼠标不双击的话，这里是空的属于正常。",
-	[STR_REFRESH] = L"刷新",
 	[STR_CLOSE] = L"关闭",
 	[STR_HOOK_RECOVERED] = L"刚才系统忙了一下，防护停了不到几秒，现在已经自动恢复。",
 	[STR_LOG_DIR_UNAVAILABLE] = L"MouseMend 所在的文件夹不能写入，拦截记录存不下来。请把程序挪到别的文件夹（比如 D 盘或桌面）再试一次。",
 	[STR_RESTORE_DEFAULTS] = L"恢复默认设置",
-	[STR_CONFIRM_RESTORE] = L"是否将所有设置恢复为默认值？",
-	[STR_INTRO_TITLE] = L"MouseMend 已启动",
-	[STR_INTRO_TEXT] = L"MouseMend 已在后台保护你的鼠标，它不出声就说明在工作。若看不到图标，请点任务栏右下角的 ^ 展开隐藏图标；右键图标即可设置，也可在「高级设置」里打开拦截提示，看到每一次拦截。",
+	[STR_CONFIRM_RESTORE] = L"是否将阈值、开关、名单与学习数据恢复默认？此操作不可撤销。",
 	[STR_MS_FMT] = L"%d 毫秒",
 	[STR_PX_FMT] = L"%d 像素",
 	[STR_LANGUAGE] = L"语言",
 	[STR_MENU_CUSTOM] = L"自定义…",
 	[STR_ABOUT] = L"关于 MouseMend",
 	[STR_MENU_ABOUT_FMT] = L"关于 MouseMend %s…",
-	[STR_WEBSITE] = L"项目主页",
 	[STR_EXIT] = L"退出",
 	[STR_TOOLTIP_ON] = L"防护已启用",
 	[STR_TOOLTIP_PARTIAL] = L"部分按键已启用",
@@ -526,7 +599,7 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_TIP_LOG_DIR] = L"这里只保存被拦下的点击，并且要先在托盘菜单「高级」里打开「把拦截记录保存成文件」。",
 	[STR_STATS_SUMMARY_FMT] = L"共拦截 %I32u 次 · 点击 %I32u 次 · 间隔 %I32u-%I32u 均 %I32u",
 	[STR_STATS_CLICKS_FMT] = L"共拦截 %I32u 次 · 点击 %I32u 次",
-	[STR_GROUP_STATS_NEAR_FMT] = L"已拦截的误触（临界 %I32u 次）",
+	[STR_GROUP_STATS_NEAR_FMT] = L"本窗口（临界 %I32u 次）",
 	[STR_BLOCKED_NONE] = L"还没有拦截到误触，这是好事",
 	[STR_EVIDENCE_HEADER] = L"—— 疑似误触证据 ——",
 	[STR_EVIDENCE_NONE] = L"目前没有发现疑似误触。",
@@ -534,7 +607,6 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_EVIDENCE_ENGINE_FMT] = L"（引擎按 %I32u 毫秒判定）",
 
 	[STR_ABOUT_VERSION_FMT] = L"版本 %s",
-	[STR_ABOUT_ORIGIN_FMT] = L"源自 %s",
 	[STR_ABOUT_DESC] = L"用软件修好磨损的鼠标微动：触点弹跳不会再把一次点击变成两次，滚轮在阈值内反向也不会再往回跳。不装驱动、不收集任何数据。它只读取和过滤已经发生的输入，不会凭空造出按键——唯一会发给系统的，是它刚才拦下没放行的那次松手。",
 	[STR_ABOUT_FEATURES] =
 		L"它能做什么\n"
@@ -553,7 +625,6 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 		L"  · 被拦下的那次点击是真的没有了，系统从未收到\n"
 		L"  · 短于按住时长的拖拽不会被保护\n"
 		L"  · 部分游戏直接读原始输入，可能完全绕过钩子",
-	[STR_ABOUT_WEBSITE_BUTTON] = L"原项目地址",
 	[STR_ABOUT_CLOSE_BUTTON] = L"关闭",
 
 	[STR_FILTER_HINT] = L"先取消勾选「全部」，才能只显示某一个按键",
@@ -613,7 +684,23 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 
 	[STR_VERSION_NOTES] = L"版本说明",
 	[STR_VERSION_NOTES_TITLE] = L"每个版本修了什么。",
-		L"只列公开发布过的版本，新的在上面。\n"
+	[STR_VERSION_NOTES_TEXT] = L"只列公开发布过的版本，新的在上面。\n"
+		L"\n"
+		L"2.9.2  点击日志记下判定依据：判定比较的间隔、原因、上一次按下是否抖动；\n"
+		L"       30 天前的日志文件自动删除。\n"
+		L"\n"
+		L"2.9.1  退出前先问一句，不再直接关闭；提示里写明可在「设置 - 常规」关掉它。\n"
+		L"\n"
+		L"2.9.0  阈值终于按字面生效：40、50、60 各拦不同的间隔，滚轮的三档也不再相同；\n"
+		L"       靠近阈值的抖动按真实间隔判，不再看它落在 16 ms 时钟的哪个位置。\n"
+		L"       学习建议给出的是过滤器真能实现的毫秒值；旧样本改名留存，计数从零开始。\n"
+		L"\n"
+		L"2.8.2  学习页由图表改成表格：同样的数字，说成人话。\n"
+		L"       点击记录满时报告不再丢失设置与健康两节；另修两处关停与取锁的故障。\n"
+		L"\n"
+		L"2.8.0  显示缩放变化后窗口原地重建；常规页可改为先询问。切换缩放后托盘继续\n"
+		L"       可用；状态栏与日志字号跟随缩放；「恢复默认」不再被压住。\n"
+		L"       名单与学习图表改用页面的全部高度。\n"
 		L"\n"
 		L"2.7.0  新增设置窗体：托盘里能做的每一项这里都有 —— 阈值与手感、白/黑名单、\n"
 		L"       自学习直方图、诊断，都带按钮与状态提示。\n"
@@ -663,7 +750,6 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_HELP_CLOSE] = L"关闭",
 	[STR_LEARNING] = L"自学习阈值（需手动采用）",
 	[STR_ADOPT_LEARNING] = L"采用全部学习建议",
-	[STR_LEARNING_STATUS_FMT] = L"学习：左 %u / 右 %u / 中 %u ms（%u 样本）",
 	// 不带时长：这句现在是子菜单标题，时长是它下面的条目。
 	[STR_PAUSE_CONTEXT] = L"暂停过滤",
 	[STR_RESUME_CONTEXT] = L"恢复过滤（已暂停）",
@@ -672,8 +758,6 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_PAUSE_30] = L"30 分钟",
 	[STR_PAUSE_CUSTOM] = L"自定义...",
 	[STR_PAUSE_PROMPT_FMT] = L"暂停过滤 %d 到 %d 分钟：",
-	[STR_EXCLUDE_CURRENT] = L"排除 / 取消排除当前程序",
-	[STR_CONTEXT_STATUS_FMT] = L"当前程序：%s",
 
 	[STR_WHITELIST_MODE] = L"白名单模式",
 	[STR_BLACKLIST_MODE] = L"黑名单模式",
@@ -718,10 +802,7 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_CAP_STATE_UNKNOWN] = L"待数据",
 	[STR_CAP_STATE_STALLED] = L"未工作",
 	[STR_CAP_STATE_DISABLED] = L"未启用",
-	[STR_CAP_TIP_FMT] = L"%s：%s",
 	[STR_CAP_LABEL_FMT] = L"%s %s",
-	[STR_STATUS_SHORT_OK] = L"防护中",
-	[STR_STATUS_SHORT_BAD] = L"未防护",
 	[STR_STATUS_STRIP_OK] = L"鼠标防护中",
 	[STR_STATUS_STRIP_BAD] = L"鼠标防护异常",
 	[STR_STATUS_STRIP_PAUSED_FMT] = L"已暂停 · 剩余 %d:%02d",
@@ -745,7 +826,6 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_SETTINGS_WINDOW_TITLE] = L"MouseMend 设置",
 	[STR_SETTINGS_TAB_GENERAL] = L"常规",
 	[STR_SETTINGS_ABOUT] = L"关于",
-	[STR_SETTINGS_CLOSE] = L"关闭",
 	[STR_SETTINGS_ENABLE] = L"防护鼠标",
 	[STR_SETTINGS_PAUSE] = L"暂停",
 	[STR_SETTINGS_PAUSE_PAUSED] = L"暂停（正在暂停中）",
@@ -758,6 +838,8 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_SETTINGS_OPEN_ON_START] = L"开机时打开这个窗口",
 	[STR_SETTINGS_NOTIFY] = L"拦截时提示一下",
 	[STR_SETTINGS_LOG] = L"把拦截记录保存成文件",
+	[STR_SETTINGS_AUTO_REBUILD] = L"显示缩放变化时自动重建窗口",
+	[STR_SETTINGS_CONFIRM_EXIT] = L"退出时询问（不再直接关闭）",
 	[STR_SETTINGS_OPEN_LOG] = L"打开文件夹",
 	[STR_SETTINGS_OK] = L"确定",
 	[STR_SETTINGS_CANCEL] = L"取消",
@@ -769,6 +851,7 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_SETTINGS_DISCARD_FMT] = L"放弃 %u 项未应用的修改？",
 	[STR_SETTINGS_APPLY_FAILED] = L"有设置没能保存成功，仍标记为未应用。",
 	[STR_SETTINGS_TRAY_WON] = L"托盘图标里修改了设置。\n\n设置窗口已关闭，这里未保存的修改已丢弃。",
+	[STR_DPI_RESTART_HINT] = L"Windows 的显示缩放已更改。\n\n窗口是按旧比例排版的，控件已经对不齐了。\n\n确定：立即重启，按新比例重绘。\n取消：暂不处理，先这样用。",
 	[STR_SETTINGS_TAB_THRESHOLDS] = L"阈值与手感",
 	[STR_SETTINGS_THRESHOLD_HINT] = L"两次按下的间隔小于这个值就会被挡下，数值越小越严格。",
 	[STR_SETTINGS_TAB_DIAGNOSTICS] = L"诊断",
@@ -784,9 +867,6 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_LEARNING_SAMPLES_FMT] = L"样本 %u（弹跳 %u / 人手 %u）",
 	[STR_LEARNING_VALUES_FMT] = L"当前 %s，建议 %s",
 	[STR_LEARNING_NO_ADVICE] = L"样本还不足以给出建议",
-	[STR_LEARNING_CHART_CHATTER] = L"弹跳：上一次按下不到 12ms",
-	[STR_LEARNING_CHART_CLICK] = L"人手：上一次按下由手按住",
-	[STR_LEARNING_SHADOW_FMT] = L"若采用 %s：会多挡 %u 次、少挡 %u 次",
 	[STR_LEARNING_CLEAR] = L"清空学习数据",
 	[STR_CONFIRM_CLEAR_LEARNING] = L"要删除全部自学习样本吗？\n\n它们是这条建议的唯一依据，删除后无法恢复。",
 
@@ -802,6 +882,76 @@ static const wchar_t *const STRINGS_ZH_CN[STR_COUNT] = {
 	[STR_CONTEXT_NOT_IN_LIST] = L"不在本名单",
 	[STR_CONTEXT_FOREGROUND_FMT] = L"当前程序：%s（%s）",
 	[STR_CONTEXT_FOREGROUND_UNKNOWN] = L"当前程序：未知（先切到那个程序再回来）",
+
+	// 悬浮提示。写的是"标题回答不了的那一句"，不是把标题换个说法重复一遍。
+	[STR_TIP_ENABLE] = L"防护总开关。至少有一个按键被过滤时才显示「防护中」；关掉它不会卸载钩子。",
+	[STR_TIP_PAUSE] = L"暂停只停过滤，钩子仍然装着。时间到会自动解除，重启程序也会解除。",
+	[STR_TIP_LANGUAGE] = L"所有文字一起切换：托盘菜单、这个窗口、报告与版本说明。",
+	[STR_TIP_AUTOSTART] = L"写当前用户的启动项，不请求管理员，也不安装任何东西。与下面「开机时打开窗体」彼此独立。",
+	[STR_TIP_OPEN_ON_START] = L"开机后是否直接弹出体检窗体。只有开了「开机自启」才有意义。",
+	[STR_TIP_NOTIFY] = L"一次连续拦截只提示一条并带上次数，不会一次一条地刷屏。",
+	[STR_TIP_LOG] = L"把每次拦截写进文本日志：程序名、坐标、测到的间隔、判定结果。",
+	[STR_TIP_AUTO_REBUILD] = L"显示缩放或分辨率变化后原地重建窗口，而不是让文字被拉伸。",
+	[STR_TIP_CONFIRM_EXIT] = L"选「退出」时先问一句。程序不运行时，防护也停止。",
+	[STR_CONFIRM_EXIT_TITLE] = L"要退出 MouseMend 吗？",
+	[STR_CONFIRM_EXIT_TEXT] = L"程序不运行时，防护也停止。\n\n本提示可以在「设置 - 常规」里关闭。",
+	[STR_TIP_OPEN_LOG] = L"打开日志所在的文件夹。还没有日志时也能打开。",
+	[STR_TIP_MONITOR] = L"关掉后这个按键完全不过滤，但仍然会计数，体检窗体里的数字不会消失。",
+	[STR_TIP_THRESHOLD] = L"间隔小于这个数就算抖动并挡掉（1–200 ms）。人手能做到的间隔不该被挡。",
+	[STR_TIP_PRESET] = L"预设只填下面的滑块，按「确定」才写入；「取消」什么都不留。",
+	[STR_TIP_RELEASE] = L"拖拽之后松手时，先扣住这么久再补发；0 表示不扣留。默认关闭，因为扣住会改变系统看到的时间。",
+	[STR_TIP_DRAG] = L"光标移动超过这个距离才算拖拽。",
+	[STR_TIP_HYBRID] = L"打开后需要「按住时长」和「移动距离」同时满足才算拖拽；关掉只按按住时长判断。",
+	[STR_TIP_MODE] = L"所有程序都拦截：没有例外。只有白名单被拦截：只拦名单里的。不拦黑名单：名单里的一律不拦。",
+	[STR_TIP_ADD_CURRENT] = L"把刚才在最前面的程序加进名单；需要时同时切到对应模式，否则这条规则不起作用。",
+	[STR_TIP_ADD_FILE] = L"从磁盘选一个 exe 加进名单，存的是完整路径，不是文件名。",
+	[STR_TIP_REMOVE] = L"把选中项从名单里移除，磁盘上的程序不受影响。",
+	[STR_TIP_LIST] = L"名单里存的是完整路径：程序换了位置或重装到别处，需要重新添加。",
+	[STR_TIP_LEARN] = L"只记录它看到的间隔，不会自动改你的阈值；采纳建议是你自己点的一下。",
+	[STR_TIP_CHART] = L"上排是太短、不像人手的间隔，下排是正常点击；竖线是当前阈值的位置。",
+	[STR_TIP_ADOPT] = L"把建议值写进这个按键的阈值，立即生效。",
+	[STR_TIP_LEARN_CLEAR] = L"清空样本并重新开始统计，不影响已拦截的次数。",
+	[STR_TIP_EXPORT] = L"只有一个 zip：文本报告、当时的设置、健康指标；崩溃过还带 dump。",
+	[STR_TIP_LOG_PANE] = L"最近的事件，新的在上面：程序、按键、方向、坐标、间隔、判定。",
+
+	// 学习页的图内文字。它们只是被读，不是被设置：没有刻度的图和没有名字的虚线，
+	// 是这张图以前"怎么画都读不懂"的两个原因。
+	[STR_LEARNING_SCALE_FMT] = L"刻度 %u 次",
+	[STR_LEARNING_CURRENT_FMT] = L"当前 %s",
+	[STR_LEARNING_SUGGESTED_FMT] = L"建议 %s",
+	[STR_LEARNING_EMPTY_CHART] = L"还没有样本。正常用一会儿鼠标，再回来看。",
+	[STR_LEARNING_AXIS_FMT] = L"两次按下之间的间隔：左边人手做不到，右边正常点击。",
+	[STR_LEARNING_THRESHOLD_FMT] = L"阈值 %s",
+	[STR_LEARNING_IDLE_FMT] = L"黑线：当前 %s。把鼠标移到图上读某一列。",
+	[STR_LEARNING_TABLE_RANGE] = L"间隔（ms）",
+	[STR_LEARNING_TABLE_CHATTER] = L"抖动",
+	[STR_LEARNING_TABLE_CLICKS] = L"点击",
+	[STR_LEARNING_TABLE_MEANING] = L"说明",
+	[STR_LEARNING_MEANING_BLOCKED] = L"这档拦下：间隔太短，人手做不到",
+	[STR_LEARNING_MEANING_OPEN] = L"这档放行，但 %u 次抖动漏拦",
+	[STR_LEARNING_MEANING_HIT] = L"这档拦下，但 %u 次正常点击被误伤",
+	[STR_LEARNING_MEANING_OK] = L"这档放行：都是正常点击",
+	[STR_LEARNING_MEANING_MIXED] = L"阈值在这档：短的拦下，长的放行",
+	[STR_LEARNING_NO_SAFE_VALUE] = L"样本够了，但抖动和正常点击的间隔重叠：没有一个阈值能同时照顾两边。",
+	[STR_LEARNING_PAGE_FMT] = L"第 %u 页，共 %u 页",
+	[STR_LEARNING_SHOW_ALL] = L"全部显示",
+	[STR_LEARNING_SHOW_ONE] = L"分页显示",
+	[STR_LEARNING_JUMP] = L"跳转",
+	[STR_LEARNING_PAGE_INVALID] = L"请输入 1 到 %u 之间的页码。",
+	[STR_LEARNING_PAGE_BAD_TITLE] = L"跳转页码",
+	[STR_LEARNING_ALL_SHOWN] = L"已全部显示",
+	[STR_LEARNING_ADVICE_FMT] = L"学习到的建议：阈值从 %s 调到 %s，点「采用全部学习建议」生效。",
+	[STR_LEARNING_ADVICE_NONE] = L"学习到的建议：现有设置已经合适，不需要调整。",
+
+	// 图下方的读数。第二行是这张图存在的理由：不用真的去改阈值再回来看，
+	// 就能知道"把阈值挪到这里会发生什么"。
+	[STR_LEARNING_HOVER_IDLE] = L"移动鼠标读某一列；拖黑线改阈值；拖空白处框选放大；滚轮缩放；双击复位。",
+	[STR_LEARNING_HOVER_FMT] = L"%u ms 处：抖动 %u 次，点击 %u 次",
+	[STR_LEARNING_HOVER_WHATIF_FMT] = L"阈值设成 %s：多挡 %u 次抖动，吃掉 %u 次点击",
+	[STR_LEARNING_PANEL_COUNT_FMT] = L"每格 %u ms，共 %u 次",
+	[STR_LEARNING_PANEL_EMPTY] = L"这一类还没有样本",
+	[STR_LEARNING_BIN_FMT] = L"%u–%u ms",
+	[STR_LEARNING_BIN_DETAIL_FMT] = L"%s：抖动 %u 次，点击 %u 次",
 };
 
 // Button names, indexed by MouseButton

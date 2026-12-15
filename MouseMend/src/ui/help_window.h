@@ -19,3 +19,6 @@ bool help_window_show(HWND owner, HINSTANCE instance, HelpTopic topic);
 
 // Close it if it is up, used on shutdown
 void help_window_close(void);
+
+// Whether the modal dialog is up right now, for the display-scale rebuild
+bool help_window_is_open(void);

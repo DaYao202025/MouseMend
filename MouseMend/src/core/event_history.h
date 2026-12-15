@@ -36,6 +36,11 @@ typedef struct
 	// still and one that is rewritten ten times a second for nothing.
 	volatile LONG revision;
 
+	// Pushes lost because the hook thread could not take the lock. The hook must
+	// never wait here: LowLevelHooksTimeout (300 ms by default) turns a slow
+	// diagnostic into a silently removed hook. Counted so the loss is visible.
+	volatile LONG busy_dropped;
+
 	CRITICAL_SECTION cs;
 	bool ready;
 } EventHistory;

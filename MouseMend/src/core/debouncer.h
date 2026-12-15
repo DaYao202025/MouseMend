@@ -28,60 +28,48 @@
 
 // Which clock the threshold decision compares against.
 //
-//   0 = milliseconds, from MouseEvent.timestamp (GetTickCount64). This is the
-//       default: the clock every timer, log line and window already uses, and
-//       the behaviour the product has been shipped and tested with. Its
-//       resolution is ~15.6 ms, so a 50 ms and a 60 ms threshold block the same
-//       gaps - the three presets behave as two.
+// Microseconds, from MouseEvent.timestamp_us (QueryPerformanceCounter). The tick
+// clock (GetTickCount64) advances in steps of about 15.6 ms, and that produced a
+// verdict that depended on where the interval fell on its grid: a real 40 ms gap
+// read as 31 or 46, so setting a threshold to 40 and to 35 blocked exactly the same
+// presses, and a 25 ms bounce against a 30 ms threshold was held back half the time
+// and let through the other half.
 //
-//   1 = microseconds, from MouseEvent.gap_us (QueryPerformanceCounter). The real
-//       interval, so the presets are actually distinct. The hook always measures
-//       it; this switch only decides whether the decision uses it.
-//
-// Both paths are kept so the choice can be reversed by one line if microsecond
-// timing ever behaves differently on a machine we cannot reproduce. Compile-time
-// on purpose: a runtime switch would mean two code paths inside the decision and
-// nobody would know which one a bug report came from.
-#define DEBOUNCE_USE_MICROSECOND_INTERVALS 0
-
-// A press held shorter than this cannot have been made by a hand, so the press
-// that follows it is the second contact of the same physical event.
-//
-// Twelve, not five: the hook timestamps come from GetTickCount64, which advances
-// in steps of about 15.6 ms, so every duration is 0 / 15.6 / 31.2 ... The line
-// therefore falls between "the press lasted less than one clock step" (0) and
-// "at least one" (15.6), and a human press is always several steps. When the
-// timestamps move to QueryPerformanceCounter this number starts to mean what it
-// says, and can be tightened to the 8-12 ms range firmware uses.
-//
-// The cost of being wrong in each direction is not symmetric. Too high, and a
-// genuinely short click is treated as chatter - once, before the next real click
-// corrects it. Too low, and a fast double click is eaten, which is the complaint
-// this whole change exists to remove. So the value leans high.
+// Milliseconds have not gone away - they are what a timeout, a deferral delay, a log
+// line and a display row are written in. The rule that keeps them apart: a `_us`
+// field is only ever compared with another `_us` value, a `_ms` field with another
+// `_ms` value, and neither is derived from the other by accident. Where a clock
+// stamp is needed for both, the event carries both (timestamp and timestamp_us).
 #define DEBOUNCE_BOUNCE_DWELL_MS 12u
 
 // Debounce configuration for a single button
 // Aligned to a cache line so that per-button updates never share a cache line.
 typedef struct
 {
-	uint64_t previousTime;	 // Timestamp of the last processed event
-	uint64_t downTime;		 // Timestamp when the button was pressed
+	uint64_t previousTime;	 // Timestamp of the last processed event (tick clock)
+	uint64_t previousUs;	 // The same event, on the microsecond clock
+	uint64_t downTime;		 // Timestamp when the button was pressed (tick clock)
+	uint64_t downUs;		 // The same press, on the microsecond clock
 	uint64_t lastDownTime;	 // Timestamp of the previous press (diagnostics only)
 	uint64_t pressGapMs;	 // Gap between the last two presses (diagnostics only)
 
-	// How long the last *delivered* press was held.
+	// How long the last *delivered* press was held, in microseconds.
 	//
 	// The gap alone cannot tell a bounce from a fast double click: both arrive
 	// milliseconds after the previous event, and the threshold cannot separate
 	// them without eating one of the two. How long the previous press lasted can:
-	// contact chatter is over in a few milliseconds (one clock tick, so it reads
-	// as zero), and no hand presses and releases in under ten.
+	// contact chatter is over in a few milliseconds, and no hand presses and
+	// releases in under ten.
 	//
-	// Deliberately not derived from downTime: that field is also written for a
-	// press the engine rejects, so `now - downTime` after a blocked press gives
+	// Microseconds rather than milliseconds: on the tick clock a 10 ms press read
+	// as either 0 or 15.6 depending on where it fell, so the same physical press
+	// was chatter half the time and a click the other half.
+	//
+	// Deliberately not derived from downUs: that field is also written for a
+	// press the engine rejects, so `now - downUs` after a blocked press gives
 	// zero and makes the *next* press easier to block - a bug that would look
 	// like "the mouse got worse after it was blocked".
-	uint64_t lastDwellMs;
+	uint64_t lastDwellUs;
 	bool hasDwell; // False until a press has been delivered and released
 	uint64_t blockedTime;	 // Timestamp of the press that is waiting for its release
 	uint64_t deferStartTime; // Timestamp when release deferral started
@@ -133,6 +121,13 @@ typedef struct
 	uint32_t releaseDelayMs;						// Deferred release delay (Smart Drag)
 	uint32_t dragHoldTimeMs;						// Hold time that counts as a drag
 	uint32_t dragDistancePx;						// Movement that counts as a drag
+
+	// Button presses the engine has seen since start. This is the denominator the
+	// check-up window shows ("N clicks, M blocked"): every press counts, blocked
+	// or delivered, injected or physical; releases and wheels do not. It is not
+	// bounded by any diagnostic ring, so a long session cannot cap it.
+	uint32_t presses;
+
 	CRITICAL_SECTION cs;							// Critical section for thread safety
 } __declspec(align(64)) DebounceManager;
 
@@ -166,15 +161,18 @@ typedef struct
 	bool blocked;		  // Same value debounce_process_event returns
 	bool deferred;		  // This release was held back
 	bool first_event;	  // No earlier event for this button in this session
-	uint64_t elapsed_ms;   // Time since the previous event of this button
-
-	// The same interval in microseconds, as the decision actually used it.
+	// The interval the decision compared, in milliseconds, for display and logs.
 	//
-	// elapsed_ms is quantised to the ~15.6 ms tick of GetTickCount64, so its
-	// histogram has four usable buckets and 50 ms cannot be told from 60 ms. This
-	// value comes from the hook's QueryPerformanceCounter reading when there is
-	// one, and falls back to elapsed_ms * 1000 when there is not (the first event
-	// of a session, a hook reinstall).
+	// Derived from elapsed_us by rounding, never from a second clock: the number a
+	// log shows has to be the number the verdict used.
+	uint64_t elapsed_ms;
+
+	// The same interval in microseconds: what the threshold was compared against.
+	//
+	// Falls back to the tick difference (times 1000) when the event carries no
+	// microsecond stamp - a synthetic event from a test, a clock that could not be
+	// read, or a machine whose QPC and tick clock disagree across a suspend. The
+	// fallback is the previous behaviour, and therefore the conservative one.
 	uint64_t elapsed_us;
 
 	// Whether the press before this one was too short to be a hand's work.
@@ -247,6 +245,9 @@ void debounce_set_all_monitored(DebounceManager *manager, bool monitored);
 
 // Get total blocked events count
 uint32_t debounce_get_total_blocks(DebounceManager *manager);
+
+// Get total button presses seen since start (releases and wheels excluded)
+uint32_t debounce_get_total_presses(DebounceManager *manager);
 
 // Get the blocked event count of a single button
 uint32_t debounce_get_button_blocks(DebounceManager *manager, MouseButton button);

@@ -38,10 +38,12 @@
 // block is a square showing one dim character; the block under the pointer
 // widens until its full caption fits and lights up.
 //
-// Width and light are animated by exponential approach, not by a timed
-// interpolation: each frame covers a fixed fraction of the remaining distance.
-// A pointer that jumps between blocks therefore re-targets smoothly from
-// wherever the block currently is, instead of restarting and snapping.
+// Width and light move on a fixed budget: fully open after SETTINGS_STATUS_OPEN_MS,
+// fully closed after SETTINGS_STATUS_CLOSE_MS, linear in between. An earlier
+// version eased toward the target with a fixed fraction per frame, which read as
+// "it hesitates before it finishes" - the layout was blamed for what the movement
+// did. A pointer that jumps between blocks still re-targets from wherever the
+// block currently is, so nothing snaps.
 typedef struct
 {
 	float width;	   // current width, pixels
@@ -133,6 +135,12 @@ typedef struct
 	uint64_t session_start_tick;
 	SessionStats session;
 
+	// Lifetime counters at the moment this session started (and at the last
+	// "start over"). The header shows the delta: the history ring below holds a
+	// bounded window, so rebuilding a session total from it caps at 256 events.
+	uint32_t presses_base;
+	uint32_t blocks_base;
+
 	// History revision the blocked group was last rebuilt from
 	uint32_t blocked_revision;
 
@@ -203,9 +211,14 @@ typedef struct
 	uint64_t panes_painted_ms;
 
 	// Whether the animation timer is currently running at the fast rate, and
-	// when the last frame was drawn
+	// when the last frame was drawn. anim_timer_set says the timer actually
+	// exists: SetTimer can fail, and anim_fast alone would then claim a rate that
+	// no timer is running at.
 	bool anim_fast;
+	bool anim_timer_set;
 	uint64_t last_anim_ms;
+	uint64_t anim_last_tick; // Last WM_TIMER for SETTINGS_TIMER_ANIM
+	uint32_t anim_restarts;  // Times the REFRESH heartbeat had to restart it
 
 	// Hover tips of the filter controls. One tooltip window serves all four, so a
 	// new user can learn what "Auto" does without clicking anything.

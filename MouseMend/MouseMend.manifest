@@ -1,7 +1,7 @@
-<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+﻿<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <!--
-    System DPI aware, declared rather than done at run time.
+    DPI awareness is declared here rather than set at run time.
 
     Until 2026-12-01 this program had no manifest at all, which makes it DPI
     *unaware*: at 125% or 150% Windows bitmap-stretches the whole window, so
@@ -10,18 +10,37 @@
     units, so they scale by themselves) and the fixed-pixel drawing - the histogram
     rows, the status strip offsets, the input box size - reads the real DPI too.
 
-    System aware, not per-monitor: this program still supports Windows 7, which has
-    no per-monitor DPI, and a tray utility lives on one monitor. Per-monitor v2
-    would additionally require WM_DPICHANGED handling in every custom-drawn view
-    for a case (dragging the window between differently scaled monitors) that a
-    settings dialog opened from a tray icon rarely sees.
+    PerMonitorV2, as of 2026-12-05: the process reports the DPI of the monitor its
+    window is on instead of the start-up value DWM used to stretch. The 2005
+    element stays for systems that do not know the 2016 one; those fall back to
+    system awareness, which is the old behaviour.
 
     No assemblyIdentity on purpose: the linker injects one, and a version written
     here would drift from version.h with nothing to catch it.
   -->
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Without a supportedOS entry Windows reports the process as 8.1 to every
+           version-dependent shell path. The support bundle does not care - it
+           reads the real build through RtlGetVersion - but the shell paths that
+           decide menu and dialog styling do. -->
+      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}"/> <!-- Windows 7 -->
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/> <!-- Windows 8 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/> <!-- Windows 8.1 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/> <!-- Windows 10/11 -->
+    </application>
+  </compatibility>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
+      <!-- Per-monitor v2: the process reports the DPI of the monitor its window is
+           on, instead of being pinned to the start-up value and stretched by DWM.
+           That pinning is what made text blurry at 125% and put tray coordinates
+           25% away from where the menu was drawn.
+
+           The 2005 element stays for systems that do not know the 2016 one: those
+           fall back to system awareness, which is exactly the old behaviour. -->
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
     </windowsSettings>
   </application>
 </assembly>

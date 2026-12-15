@@ -1,4 +1,4 @@
-//{{NO_DEPENDENCIES}}
+﻿//{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ generated include file.
 // Used by MouseMend.rc
 //
@@ -50,10 +50,8 @@
 #define IDC_ABOUT_VERSION               1032
 #define IDC_ABOUT_DESC                  1033
 #define IDC_ABOUT_FEATURES              1034
-#define IDC_ABOUT_WEBSITE               1035
 #define IDC_ABOUT_CLOSE                 1036
 #define IDC_ABOUT_LIMITS                1037
-#define IDC_ABOUT_ORIGIN                1038
 
 // Settings window (2.6.0). Numbered above the check-up window's range so a
 // future control can be added to either without a collision.
@@ -77,6 +75,7 @@
 
 #define IDC_SETTINGS_TAB                1100
 #define IDC_SETTINGS_ABOUT              1101
+#define IDC_SETTINGS_RESTORE        1372
 #define IDC_SETTINGS_CLOSE              1102
 #define IDC_SETTINGS_OK                 1103
 #define IDC_SETTINGS_CANCEL             1104
@@ -92,6 +91,8 @@
 #define IDC_G_NOTIFY                    1127
 #define IDC_G_LOG                       1128
 #define IDC_G_OPEN_LOG                  1129
+#define IDC_G_AUTO_REBUILD              1130
+#define IDC_G_CONFIRM_EXIT              1131
 
 // Thresholds page: one block of five controls per button.
 //
@@ -133,16 +134,12 @@
 #define IDC_CX_REMOVE                   1347
 #define IDC_CX_FOREGROUND               1348
 
-// Learning page: the switch, the button picker, the chart and its two actions.
+// Learning page: the switch, the button picker and the table with its two actions.
 #define IDC_L_ENABLE                    1360
 #define IDC_L_BUTTON_LABEL              1361 // "button" -- the combo's label
-#define IDC_L_BUTTON                    1362 // which button's histogram is shown
+#define IDC_L_BUTTON                    1362 // which button's gaps are listed
 #define IDC_L_SAMPLES                   1363 // "Samples 214 (chatter 12 / clicks 202)"
 #define IDC_L_VALUES                    1364 // "Current 50 ms, suggested 58 ms"
-#define IDC_L_CHART                     1365 // owner-draw: the two histograms
-#define IDC_L_CHATTER                   1366 // legend line for the upper row
-#define IDC_L_CLICKS                    1367 // legend line for the lower row
-#define IDC_L_SHADOW                    1368 // "With 58 ms: 2 more blocked, 0 kept"
 #define IDC_L_ADOPT                     1369
 #define IDC_L_CLEAR                     1370
 
@@ -151,7 +148,7 @@
 #define IDC_D_LOG_HDR                   1321
 #define IDC_D_LOG                       1322
 #define IDC_D_EXPORT                    1323
-#define IDC_D_RESTORE                   1324
+#define IDC_D_OPEN_LOG              1371
 #define IDC_D_RESET_STATS               1325
 
 // Help windows

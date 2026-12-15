@@ -100,25 +100,38 @@ static const char *path_location_kind(const wchar_t *path)
 }
 
 // Append one formatted line, keeping the buffer terminated at all times
+//
 // Truncation is not an error: a partial report still helps, a failed export
-// means the user has nothing at all.
-static void append(char *buffer, size_t buffer_count, const char *format, ...)
+// means the user has nothing at all. A line that does not fit whole is rolled
+// back, because StringCchVPrintfA would otherwise leave half a row at the very
+// end, and half a row followed by "truncated: ..." reads as corruption rather
+// than as a cut. Returning that fact is also what lets the event table say how
+// many rows it lost.
+static bool append(char *buffer, size_t buffer_count, const char *format, ...)
 {
 	size_t used = 0;
 
 	if (!buffer || buffer_count == 0)
-		return;
+		return false;
 
 	if (FAILED(StringCchLengthA(buffer, buffer_count, &used)))
-		return;
+		return false;
 
 	if (used + 1 >= buffer_count)
-		return;
+		return false;
 
 	va_list args;
 	va_start(args, format);
-	StringCchVPrintfA(buffer + used, buffer_count - used, format, args);
+	HRESULT result = StringCchVPrintfA(buffer + used, buffer_count - used, format, args);
 	va_end(args);
+
+	if (FAILED(result))
+	{
+		buffer[used] = '\0';
+		return false;
+	}
+
+	return true;
 }
 
 static void format_timestamp(wchar_t *stamp, size_t stamp_count,
@@ -232,7 +245,15 @@ void support_bundle_prepare(SupportReport *report, bool crashed)
 
 // ------------------------------------------------------------- text report
 
-static void append_events(char *buffer, size_t buffer_count, const SupportReport *report)
+// Written when the table had to drop rows. The space is reserved before the
+// first row is written: a marker that does not fit is the same silence it was
+// meant to break.
+#define EVENT_TRUNCATION_RESERVE 64
+
+// Returns how many rows were actually written. The caller hands over a capacity
+// that already excludes EVENT_TRUNCATION_RESERVE, so the rows cannot crowd out
+// the line that says how many of them are missing.
+static uint32_t append_events(char *buffer, size_t buffer_count, const SupportReport *report)
 {
 	append(buffer, buffer_count, "recent events (newest first, %u of %u max)\n",
 		   (unsigned)report->event_count, (unsigned)SUPPORT_EVENT_MAX);
@@ -241,13 +262,15 @@ static void append_events(char *buffer, size_t buffer_count, const SupportReport
 	if (report->event_count == 0)
 	{
 		append(buffer, buffer_count, "none recorded\n");
-		return;
+		return 0;
 	}
 
 	// The header is built with the same widths as the rows, so a typo in it
 	// cannot make the columns drift apart
 	append(buffer, buffer_count, "%8s  %-24s  %-6s  %-4s  %5s  %5s  %5s  %4s  %3s  %s\n",
 		   "ago_ms", "program", "button", "dir", "x", "y", "gap", "thr", "flg", "verdict");
+
+	uint32_t written = 0;
 
 	for (uint32_t i = 0; i < report->event_count; i++)
 	{
@@ -279,19 +302,24 @@ static void append_events(char *buffer, size_t buffer_count, const SupportReport
 
 		utf8_truncate(program, 24);
 
-		append(buffer, buffer_count,
-			   "%8I64u  %-24s  %-6s  %-4s  %5ld  %5ld  %5I64u  %4u  %s  %s\n",
-			   ago,
-			   program,
-			   block_log_button_slug(entry->button),
-			   entry->is_down ? "down" : "up",
-			   entry->x,
-			   entry->y,
-			   entry->decision.elapsed_ms,
-			   (unsigned)entry->decision.threshold_ms,
-			   flags,
-			   debounce_reason_slug(entry->decision.reason));
+		if (!append(buffer, buffer_count,
+				   "%8I64u  %-24s  %-6s  %-4s  %5ld  %5ld  %5I64u  %4u  %s  %s\n",
+				   ago,
+				   program,
+				   block_log_button_slug(entry->button),
+				   entry->is_down ? "down" : "up",
+				   entry->x,
+				   entry->y,
+				   entry->decision.elapsed_ms,
+				   (unsigned)entry->decision.threshold_ms,
+				   flags,
+				   debounce_reason_slug(entry->decision.reason)))
+			break;
+
+		written++;
 	}
+
+	return written;
 }
 
 bool support_bundle_build_text(const SupportReport *report, char *buffer, size_t buffer_count)
@@ -359,9 +387,6 @@ bool support_bundle_build_text(const SupportReport *report, char *buffer, size_t
 			append(buffer, buffer_count, "offset      : 0x%I64X\n", report->faulting_offset);
 	}
 
-	append(buffer, buffer_count, "\n");
-	append_events(buffer, buffer_count, report);
-
 	append(buffer, buffer_count, "\nsettings\n-----\n");
 	append(buffer, buffer_count, "hybrid      : %s\n", report->hybrid ? "on" : "off");
 	append(buffer, buffer_count, "release_ms  : %u\n", (unsigned)report->release_delay_ms);
@@ -411,11 +436,33 @@ bool support_bundle_build_text(const SupportReport *report, char *buffer, size_t
 	append(buffer, buffer_count, "inject_ref  : %u\n", (unsigned)report->injection_refused);
 	append(buffer, buffer_count, "path_fail   : %u\n", (unsigned)report->path_failures);
 	append(buffer, buffer_count, "recoveries  : %u\n", (unsigned)report->hook_recoveries);
+	append(buffer, buffer_count, "hook_last_recovery_ms : %u\n",
+		   (unsigned)report->hook_last_recovery_age_ms);
+	append(buffer, buffer_count, "hook_drops  : %u\n", (unsigned)report->hook_busy_drops);
+	append(buffer, buffer_count, "anim_restarts : %u\n", (unsigned)report->anim_restarts);
 
 	append(buffer, buffer_count, "\nresources\n-----\n");
 	append(buffer, buffer_count, "handles     : %u\n", (unsigned)report->handle_count);
 	append(buffer, buffer_count, "gdi_objects : %u\n", (unsigned)report->gdi_objects);
 	append(buffer, buffer_count, "user_objects: %u\n", (unsigned)report->user_objects);
+
+	// The event table goes last on purpose. Its length is the only one that
+	// depends on how much the user has been clicking, so it is the only section
+	// that can overflow the budget - and when it does, what has to survive is the
+	// configuration and the health, not the oldest rows.
+	append(buffer, buffer_count, "\n");
+
+	// The rows get a capacity that already excludes the marker. They must not be
+	// able to push out the one line that says they were cut.
+	size_t event_capacity = (buffer_count > EVENT_TRUNCATION_RESERVE)
+								? buffer_count - EVENT_TRUNCATION_RESERVE
+								: buffer_count;
+
+	uint32_t written = append_events(buffer, event_capacity, report);
+
+	if (written < report->event_count)
+		append(buffer, buffer_count, "truncated: %u older events omitted\n",
+			   (unsigned)(report->event_count - written));
 
 	return true;
 }
@@ -434,7 +481,8 @@ static size_t build_readme(char *buffer, size_t buffer_count)
 		L"\r\n"
 		L"包里有什么：\r\n"
 		L"\r\n"
-		L"  report.txt   程序当时的状态、设置和最近 96 条鼠标事件（英文，给作者看）\r\n"
+		L"  report.txt   程序当时的状态、设置和最近最多 256 条鼠标事件（英文，给作者看；\r\n"
+		L"               被截断时会注明省略了多少条）\r\n"
 		L"  crash.dmp    崩溃时的内存转储。只有崩溃时才有，手动导出时没有。\r\n"
 		L"\r\n"
 		L"关于隐私（请先看一眼再决定）：\r\n"
@@ -615,6 +663,34 @@ static void prune_old_bundles(const wchar_t *directory, const wchar_t *prefix)
 	}
 }
 
+// Can the dump actually be read right now?
+//
+// The zip writer is append-only: an entry that fails halfway cannot be removed
+// again, so the only way to keep the text report when the dump is missing is to
+// decide about the dump before the archive starts growing. A file that has been
+// deleted, locked by another process, or truncated to zero bytes is exactly the
+// case this catches.
+//
+// It cannot catch a read that fails after this returns; that one still aborts
+// the bundle and moves on to the next candidate directory.
+static bool dump_is_usable(const wchar_t *path)
+{
+	if (!path || !path[0])
+		return false;
+
+	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+							  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+
+	if (file == INVALID_HANDLE_VALUE)
+		return false;
+
+	LARGE_INTEGER size = {0};
+	bool usable = GetFileSizeEx(file, &size) != 0 && size.QuadPart > 0;
+
+	CloseHandle(file);
+	return usable;
+}
+
 static bool support_bundle_write_inner(SupportReport *report, const wchar_t *dump_source,
 									   wchar_t *path, size_t path_count)
 {
@@ -681,9 +757,11 @@ static bool support_bundle_write_inner(SupportReport *report, const wchar_t *dum
 		if (ok && readme_length > 0)
 			ok = zip_add_bytes(&writer, "README.txt", readme, (uint32_t)readme_length);
 
-		// The dump is last: a missing or unreadable dump must not cost the user
-		// the text report, which is the part that explains what happened.
-		if (ok && dump_source && dump_source[0])
+		// The dump is last, and it is optional: a dump that cannot be read must
+		// not cost the user the text report, which is the part that explains what
+		// happened. Checking first is the only way to get that with an append-only
+		// writer - a failed zip_add_file makes the whole archive unusable.
+		if (ok && dump_is_usable(dump_source))
 			ok = zip_add_file(&writer, "crash.dmp", dump_source);
 
 		if (!ok)

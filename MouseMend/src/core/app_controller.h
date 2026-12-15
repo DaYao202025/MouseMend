@@ -82,6 +82,9 @@ void app_controller_set_learning(AppController *controller, bool enabled);
 // class of bug that costs more than a setter.
 void app_controller_set_open_window_on_start(AppController *controller, bool enabled);
 
+// Ask before quitting
+void app_controller_set_confirm_on_exit(AppController *controller, bool enabled);
+
 // Register or remove the Run entry. Returns the Win32 error code, because the
 // registry can genuinely refuse and the caller has to be able to say so.
 LONG app_controller_set_autostart(AppController *controller, bool enabled);

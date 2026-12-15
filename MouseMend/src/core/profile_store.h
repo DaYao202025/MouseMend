@@ -53,7 +53,13 @@
 // user deletes the file. Deleting it on the user's behalf would be worse: it is
 // the only evidence of a failing switch they have, and it is theirs.
 
-#define PROFILE_STORE_VERSION 1u
+// Version 2: the buckets became real milliseconds. Version 1 was written while the
+// interval came from the 15.6 ms tick, so its buckets 15/16/31 all stood for "one
+// clock step" rather than for the width printed beside them. Mixing the two would
+// make an old file look like a switch that bounces at 15 ms, which is exactly the
+// number the advice reads. A version bump renames the old file to .bak (see the
+// load path) and leaves the user with a fresh count.
+#define PROFILE_STORE_VERSION 2u
 #define PROFILE_STORE_FILE_NAME L"profile.dat"
 
 // Load saved histograms into ring. A missing file is not an error (first run).

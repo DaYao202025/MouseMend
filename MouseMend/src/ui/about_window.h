@@ -28,3 +28,9 @@ bool about_window_show(HWND owner, HINSTANCE hInstance);
 // Called on shutdown: a modal dialog whose owner is being destroyed would keep
 // the process alive until the user clicks it away.
 void about_window_close(void);
+
+// Whether the modal dialog is up right now.
+//
+// The display-scale rebuild uses this to leave the dialog alone: it owns its own
+// message loop, and destroying the frame under it would destroy the loop's owner.
+bool about_window_is_open(void);

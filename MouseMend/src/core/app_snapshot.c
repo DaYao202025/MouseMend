@@ -25,6 +25,7 @@ void app_snapshot_fill(AppSnapshot *snapshot, DebounceManager *debounce)
 	snapshot->now_tick = GetTickCount64();
 
 	snapshot->total_blocks = debounce_get_total_blocks(debounce);
+	snapshot->total_presses = debounce_get_total_presses(debounce);
 	snapshot->hybrid = debounce->use_hybrid_heuristic;
 	snapshot->release_delay_ms = debounce->releaseDelayMs;
 	snapshot->drag_distance_px = debounce->dragDistancePx;

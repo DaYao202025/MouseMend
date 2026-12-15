@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.7.0-blue.svg)
+![Version](https://img.shields.io/badge/version-2.9.2-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%207%20%7C%2010%20%7C%2011-lightgrey.svg)
 ![Language](https://img.shields.io/badge/language-C-informational.svg)
 ![Toolset](https://img.shields.io/badge/toolset-MSVC%20v145-purple.svg)
@@ -51,8 +51,8 @@ presses match the *intended* presses.
 * **Full coverage of seven axes** — left, right, middle, `X1` (back), `X2`
   (forward), vertical wheel and horizontal wheel. Each one can be enabled,
   disabled and tuned separately.
-* **Per-button thresholds** — three presets (Game 40 ms / Office 50 ms /
-  Strict 60 ms) plus a custom value per button.
+* **Per-button thresholds** — three presets (Default 50 ms / Office 60 ms /
+  Gaming 40 ms, wheels 30 / 35 / 20) plus a custom value per button.
 * **Smart Drag (Hybrid Heuristic)** — a press counts as a drag only when it was
   held long **and** moved. With the hold switched on, a release that follows such
   a drag is held back for the configured time and then delivered on its own, so a
@@ -79,7 +79,7 @@ presses match the *intended* presses.
   without any notice. The watchdog notices the silence, reinstalls the hook and
   re-samples its baseline, once per 30 seconds at most.
 * **One-file crash report** — if the process ever dies, a single zip appears next
-  to the executable: a minidump, a text report of the last 96 decisions, the
+  to the executable: a minidump, a text report of up to the last 256 decisions, the
   settings in force and the exception itself. Attaching that one file is the
   whole bug report, and no Event Viewer, folder hunt or debugger is involved.
   Older bundles are pruned, so a crash loop leaves three files, not thirty.
@@ -246,6 +246,11 @@ Two behaviours differ on 7 by necessity, and both are deliberate:
   program's verdict, so a program you excluded can still be filtered while it is
   unidentified. The status bar shows `waiting for a program` at that moment.
 * **It only filters the mouse.** Keyboard chatter is out of scope.
+* **Tracing asks Windows where the cursor was.** With `--trace` on, each event also
+  records which window it landed in, which is the question a trace exists to
+  answer: `WindowFromPoint`, `GetForegroundWindow` and `GetCapture` run on the
+  hook's thread. With tracing off none of it runs — that is why the recorder is
+  opt-in and why the filter itself never asks.
 
 ### Privacy
 
@@ -289,8 +294,8 @@ MouseMend 常驻托盘，在软件层过滤鼠标事件流 —— 让磨损的�
 
 * **七个轴全覆盖** —— 左键、右键、中键、`X1`（后退）、`X2`（前进）、垂直滚轮、
   水平滚轮。每个轴都可以单独启用、单独调阈值。
-* **逐键阈值** —— 三档预设（游戏 40 ms / 办公 50 ms / 严格 60 ms），也可以为
-  每个键单独填自定义值。
+* **逐键阈值** —— 三档预设（默认 50 ms / 办公 60 ms / 游戏 40 ms，滚轮
+  30 / 35 / 20），也可以为每个键单独填自定义值。
 * **智能拖拽（混合启发式）** —— 按住时长**和**光标位移**两个条件都满足**才算拖拽。
   打开扣留后，拖拽之后的松手会被扣住一小段再补发，弹跳就打断不了拖拽。
   **默认关闭**（松手延迟 → 关闭）：扣住期间系统仍认为按键按着，若开关恰好在松手
@@ -670,7 +675,7 @@ Released under the MIT licence — see [LICENSE](LICENSE).<br>
 
 <div align="center">
 
-**MouseMend 2.7.0** — MIT licensed, built with plain C and the Win32 API.<br>
-**MouseMend 2.7.0** —— MIT 许可证，纯 C 与 Win32 API 实现。
+**MouseMend 2.9.2** — MIT licensed, built with plain C and the Win32 API.<br>
+**MouseMend 2.9.2** —— MIT 许可证，纯 C 与 Win32 API 实现。
 
 </div>

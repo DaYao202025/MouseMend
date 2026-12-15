@@ -18,7 +18,16 @@
 // Everything here is allocation free and CRT free, because the crash path runs
 // inside a process whose heap may already be destroyed.
 
-#define SUPPORT_TEXT_MAX 24576
+// Budget for the whole text report. It was sized when the event table held 96
+// rows; the table now holds 256, and a full ring of blocked rows alone runs to
+// about 26 KB. At 24576 the table silently pushed settings, health and resources
+// out of the buffer, so the report most worth reading - many false clicks means
+// a full ring - was the one that said nothing about how the program was set up.
+//
+// The escape hatch is not this number: the table is written last and says how
+// many rows it had to drop, so raising the cap again degrades visibly instead of
+// silently.
+#define SUPPORT_TEXT_MAX 40960
 #define SUPPORT_README_MAX 8192
 #define SUPPORT_EVENT_MAX EVENT_HISTORY_CAPACITY
 #define SUPPORT_KEEP_BUNDLES 3
@@ -86,6 +95,18 @@ typedef struct
 	bool hook_active;
 	uint32_t hook_events;
 	uint32_t hook_recoveries;
+
+	// When the last successful recovery happened, as age in ms (0 = never), and
+	// how many diagnostic entries the hook dropped because a ring lock was held.
+	// The recovery count alone says "it happened"; these say "when, and whether
+	// the hook was under pressure at the time".
+	uint32_t hook_last_recovery_age_ms;
+	uint32_t hook_busy_drops;
+
+	// Times the check-up window's REFRESH heartbeat had to restart the animation
+	// timer. Non-zero means the timer died at least once (SetTimer failure or an
+	// unpaired kill) and the heartbeat brought the log back.
+	uint32_t anim_restarts;
 
 	// Injections that were attempted and never arrived, and ones the structural
 	// guard refused. The first is usually UIPI - the focused window runs as

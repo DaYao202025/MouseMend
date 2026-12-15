@@ -38,9 +38,10 @@ void block_log_cleanup(BlockLogQueue *queue)
 
 // Queue one blocked event
 bool block_log_push(BlockLogQueue *queue, MouseButton button, bool is_down,
-					uint64_t elapsed_ms, uint32_t threshold_ms, const wchar_t *process)
+					uint64_t elapsed_ms, const DebounceDecision *decision,
+					uint64_t dwell_us, bool has_dwell, const wchar_t *process)
 {
-	if (!queue || !queue->ready)
+	if (!queue || !queue->ready || !decision)
 		return false;
 
 	if (button < 0 || button >= MOUSE_BUTTON_COUNT)
@@ -60,7 +61,14 @@ bool block_log_push(BlockLogQueue *queue, MouseButton button, bool is_down,
 	slot->elapsed_ms = elapsed_ms;
 	slot->button = button;
 	slot->is_down = is_down;
-	slot->threshold_ms = threshold_ms;
+	slot->threshold_ms = decision->threshold_ms;
+	slot->elapsed_us = decision->elapsed_us;
+	slot->reason = decision->reason;
+	slot->previous_was_chatter = decision->previous_was_chatter;
+	slot->first_event = decision->first_event;
+	slot->deferred = decision->deferred;
+	slot->dwell_us = dwell_us;
+	slot->has_dwell = has_dwell;
 
 	// The name is copied, not stored as a pointer: the caller builds it on the
 	// hook's stack and it is gone long before the UI thread drains this slot.
@@ -199,19 +207,75 @@ bool block_log_format_line(const BlockLogEntry *entry, const SYSTEMTIME *base,
 	if (!elapsed_to_systemtime(entry->elapsed_ms, base, &stamp))
 		return false;
 
+	// The dwell field is written as "dwell=-" when there is no press to measure, so
+	// the column count stays the same on every line - a row that lost a column would
+	// shift every value after it inside a spreadsheet.
+	wchar_t dwell_field[32];
+
+	if (entry->has_dwell)
+		StringCchPrintfW(dwell_field, ARRAYSIZE(dwell_field), L"dwell_us=%I64u",
+						 (unsigned long long)entry->dwell_us);
+	else
+		StringCchCopyW(dwell_field, ARRAYSIZE(dwell_field), L"dwell=-");
+
 	// %s is the wide program name here (this is the wide printf; %S is the narrow
 	// one, which is what the slug and the direction below use). "-" rather than an
 	// empty field keeps the tab count identical on every line, which is what makes
 	// the file readable in Excel and greppable from a script.
-	return SUCCEEDED(StringCchPrintfW(buffer, buffer_count,
-									  L"%04u-%02u-%02u %02u:%02u:%02u.%03u\t%s\t%S\t%S\tthreshold=%ums\r\n",
-									  (unsigned)stamp.wYear, (unsigned)stamp.wMonth, (unsigned)stamp.wDay,
-									  (unsigned)stamp.wHour, (unsigned)stamp.wMinute, (unsigned)stamp.wSecond,
-									  (unsigned)stamp.wMilliseconds,
-									  entry->process[0] ? entry->process : L"-",
-									  block_log_button_slug(entry->button),
-									  entry->is_down ? "pressed" : "released",
-									  (unsigned)entry->threshold_ms));
+	//
+	// The columns after the threshold were appended in 2.9.2, never inserted: a file
+	// written by an older build stays readable, and the older five columns keep
+	// their positions.
+	return SUCCEEDED(StringCchPrintfW(
+		buffer, buffer_count,
+		L"%04u-%02u-%02u %02u:%02u:%02u.%03u\t%s\t%S\t%S\tthreshold=%ums\t"
+		L"elapsed_us=%I64u\treason=%S\tchatter=%S\tfirst=%S\tdefer=%S\t%s\r\n",
+		(unsigned)stamp.wYear, (unsigned)stamp.wMonth, (unsigned)stamp.wDay,
+		(unsigned)stamp.wHour, (unsigned)stamp.wMinute, (unsigned)stamp.wSecond,
+		(unsigned)stamp.wMilliseconds,
+		entry->process[0] ? entry->process : L"-",
+		block_log_button_slug(entry->button),
+		entry->is_down ? "pressed" : "released",
+		(unsigned)entry->threshold_ms,
+		(unsigned long long)entry->elapsed_us,
+		block_log_reason_slug(entry->reason),
+		entry->previous_was_chatter ? "yes" : "no",
+		entry->first_event ? "yes" : "no",
+		entry->deferred ? "yes" : "no",
+		dwell_field));
+}
+
+// Stable name for the verdict's reason
+//
+// One word per enum value, in English and never translated: the file is opened by
+// scripts as often as by a person, and a column whose vocabulary changes with the
+// UI language is not a column. "unknown" is the fail-safe for a value this build
+// does not know, which is what a forward-compatible reader needs anyway.
+const char *block_log_reason_slug(DebounceReason reason)
+{
+	switch (reason)
+	{
+	case DEBOUNCE_REASON_PASS:
+		return "pass";
+	case DEBOUNCE_REASON_BLOCK_THRESHOLD:
+		return "threshold";
+	case DEBOUNCE_REASON_BLOCK_DEFERRING:
+		return "deferring";
+	case DEBOUNCE_REASON_BLOCK_RELEASE:
+		return "release";
+	case DEBOUNCE_REASON_BLOCK_WHEEL_REVERSAL:
+		return "wheel";
+	case DEBOUNCE_REASON_DEFER_RELEASE:
+		return "defer";
+	case DEBOUNCE_REASON_IGNORE_INJECTED:
+		return "injected";
+	case DEBOUNCE_REASON_IGNORE_UNMONITORED:
+		return "unmonitored";
+	case DEBOUNCE_REASON_IGNORE_WHEEL_ZERO:
+		return "wheelzero";
+	default:
+		return "unknown";
+	}
 }
 
 // Create a directory, treating "already exists" as success
@@ -389,7 +453,8 @@ size_t block_log_write_many(const wchar_t *directory, const SYSTEMTIME *base,
 				static const char BOM[] = "\xEF\xBB\xBF";
 				fwrite(BOM, 1, sizeof(BOM) - 1, file);
 
-				static const char HEADER[] = "# time\tprogram\tbutton\tevent\tthreshold\r\n";
+				static const char HEADER[] =
+					"# time\tprogram\tbutton\tevent\tthreshold\telapsed_us\treason\tchatter\tfirst\tdefer\tdwell_us\r\n";
 				fwrite(HEADER, 1, sizeof(HEADER) - 1, file);
 			}
 
@@ -432,4 +497,154 @@ size_t block_log_write_many(const wchar_t *directory, const SYSTEMTIME *base,
 bool block_log_write(const wchar_t *directory, const SYSTEMTIME *base, const BlockLogEntry *entry)
 {
 	return block_log_write_many(directory, base, entry, 1) == 1;
+}
+
+// Whether a file name is one of ours: exactly eight digits and .log
+static bool is_day_file(const wchar_t *name)
+{
+	if (!name || wcslen(name) != 12)
+		return false;
+
+	for (int i = 0; i < 8; i++)
+	{
+		if (name[i] < L'0' || name[i] > L'9')
+			return false;
+	}
+
+	return _wcsicmp(name + 8, L".log") == 0;
+}
+
+// Delete day files older than keep_days
+bool block_log_prune(const wchar_t *directory, uint32_t keep_days)
+{
+	if (!directory || !directory[0] || keep_days == 0)
+		return false;
+
+	wchar_t pattern[512];
+	if (FAILED(StringCchPrintfW(pattern, ARRAYSIZE(pattern), L"%s\\????????.log", directory)))
+		return false;
+
+	// The cutoff is built from the file name, not from the file's timestamp: a
+	// folder copied to another machine keeps its names and loses its times, and a
+	// retention rule that then keeps files forever is worse than no rule.
+	SYSTEMTIME now;
+	GetLocalTime(&now);
+
+	FILETIME now_file_time;
+	if (!SystemTimeToFileTime(&now, &now_file_time))
+		return false;
+
+	ULONGLONG cutoff = ((ULONGLONG)now_file_time.dwHighDateTime << 32) | now_file_time.dwLowDateTime;
+	const ULONGLONG day = 24ull * 60ull * 60ull * 10000000ull;
+
+	cutoff = (cutoff > day * keep_days) ? cutoff - day * keep_days : 0;
+
+	WIN32_FIND_DATAW data;
+	HANDLE find = FindFirstFileW(pattern, &data);
+
+	if (find == INVALID_HANDLE_VALUE)
+		return GetLastError() == ERROR_FILE_NOT_FOUND;
+
+	bool ok = true;
+
+	do
+	{
+		if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			continue;
+
+		if (!is_day_file(data.cFileName))
+			continue;
+
+		SYSTEMTIME file_day;
+		ZeroMemory(&file_day, sizeof(file_day));
+		file_day.wYear = (WORD)((data.cFileName[0] - L'0') * 1000 + (data.cFileName[1] - L'0') * 100 +
+								(data.cFileName[2] - L'0') * 10 + (data.cFileName[3] - L'0'));
+		file_day.wMonth = (WORD)((data.cFileName[4] - L'0') * 10 + (data.cFileName[5] - L'0'));
+		file_day.wDay = (WORD)((data.cFileName[6] - L'0') * 10 + (data.cFileName[7] - L'0'));
+
+		FILETIME file_time;
+		ULONGLONG stamp = 0;
+
+		if (SystemTimeToFileTime(&file_day, &file_time))
+			stamp = ((ULONGLONG)file_time.dwHighDateTime << 32) | file_time.dwLowDateTime;
+
+		// A name that does not parse as a date is left alone: it is not ours to
+		// delete, and guessing is how a retention rule eats something important.
+		if (stamp != 0 && stamp < cutoff)
+		{
+			wchar_t path[512];
+
+			if (SUCCEEDED(StringCchPrintfW(path, ARRAYSIZE(path), L"%s\\%s", directory, data.cFileName)))
+			{
+				if (!DeleteFileW(path))
+					ok = false;
+			}
+		}
+	} while (FindNextFileW(find, &data));
+
+	FindClose(find);
+	return ok;
+}
+
+// Describe the columns next to the data, once
+bool block_log_write_schema_note(const wchar_t *directory)
+{
+	if (!directory || !directory[0])
+		return false;
+
+	wchar_t path[512];
+	if (FAILED(StringCchPrintfW(path, ARRAYSIZE(path), L"%s\\%s", directory, BLOCK_LOG_SCHEMA_NAME)))
+		return false;
+
+	if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
+		return true;
+
+	FILE *file = NULL;
+	if (_wfopen_s(&file, path, L"wb") != 0 || !file)
+		return false;
+
+	// Plain text, tab-free, one paragraph per question. The column *names* live in
+	// the header line of every data file, so this note only explains what the
+	// interesting ones mean - a second list of names would be a second thing to keep
+	// in sync.
+	static const char NOTE[] =
+		"MouseMend click log\r\n"
+		"\r\n"
+		"One file per local day, named YYYYMMDD.log, UTF-8 with a byte order mark,\r\n"
+		"tab separated, one event per line. Files older than 30 days are deleted at\r\n"
+		"start-up. The first line of every file names the columns.\r\n"
+		"\r\n"
+		"elapsed_us  the interval the verdict compared, in microseconds. This is the\r\n"
+		"            measurement the decision used, so it is the number to look at when\r\n"
+		"            asking whether a threshold was the right one.\r\n"
+		"\r\n"
+		"reason      why the event was blocked, or why it was held back:\r\n"
+		"            threshold  the press came too soon after the previous event\r\n"
+		"            release    the release belongs to a press that was already blocked\r\n"
+		"            deferring   a press arrived while a drag release was still held\r\n"
+		"            wheel      a wheel reversal inside the threshold\r\n"
+		"            defer      a release held back on purpose (Smart Drag)\r\n"
+		"\r\n"
+		"chatter     yes when the press before this one lasted under 12 ms, i.e. was\r\n"
+		"            classified as a bounce. A row that looks wrong is often explained by\r\n"
+		"            this column, not by the threshold.\r\n"
+		"\r\n"
+		"first       yes when there was no earlier event of this button to compare\r\n"
+		"            against. Such a row can never be a bounce.\r\n"
+		"\r\n"
+		"defer       yes when this release was held back and re-injected later.\r\n"
+		"\r\n"
+		"dwell_us    how long the press behind this row lasted, in microseconds - the\r\n"
+		"            number the 12 ms chatter rule reads. On a press row it belongs to\r\n"
+		"            the press before this one; on a release row it is this press.\r\n"
+		"            '-' means there was no press to measure.\r\n"
+		"\r\n"
+		"列含义：时间 / 程序 / 按键 / 按下或抬起 / 当时的阈值(ms) / 判定实际比较的间隔(微秒) /\r\n"
+		"判定原因 / 上一次按下是否被判为抖动 / 是否为该按键的第一个事件 / 抬起是否被有意暂扣。\r\n"
+		"reason 取值：threshold 太快 / release 属于被拦下的按下 / deferring 拖拽释放未交还 /\r\n"
+		"wheel 滚轮反向 / defer 有意暂扣。超过 30 天的文件在启动时删除。\r\n";
+
+	fwrite(NOTE, 1, sizeof(NOTE) - 1, file);
+	fclose(file);
+	return true;
 }

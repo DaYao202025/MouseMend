@@ -12,14 +12,12 @@ static MouseHookManager *g_manager = NULL;
 // injection from this stack would wait on itself - see mouse_hook_in_callback.
 static volatile LONG g_callback_depth = 0;
 
-// QPC bookkeeping for the per-event interval.
+// QPC bookkeeping for the per-event stamp.
 //
 // The frequency is constant for the life of the process, so it is read once. The
-// per-button stamps live here rather than in the engine because the interval has
-// to be measured before the engine sees the event - and because only the hook
-// knows about the events the engine deliberately ignores.
+// absolute stamp travels inside the event; the engine keeps the per-button history
+// because only the engine knows which buttons it is judging.
 static uint64_t g_qpc_frequency = 0;
-static uint64_t g_last_event_us[MOUSE_BUTTON_COUNT];
 
 // Microseconds since an arbitrary base. Monotonic, unaffected by sleep on the
 // platforms this ships for, and cheap enough for the hook: QueryPerformanceCounter
@@ -78,55 +76,22 @@ static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lPara
 			// this value, so an out of range button would corrupt memory silently.
 			if (button >= 0 && button < MOUSE_BUTTON_COUNT)
 			{
+				// Injected events read no clock at all: the stamp would be thrown
+				// away, and a QPC call per injected event is not free.
+				const bool injected = (pdata->flags & LLMHF_INJECTED) ||
+									  (pdata->flags & LLMHF_LOWER_IL_INJECTED);
+				const uint64_t now_us = injected ? 0 : qpc_now_us();
+
 				MouseEvent event;
-				event.button = button;
-				// GetTickCount64 is used instead of MSLLHOOKSTRUCT.time to stay
-				// immune to the 49.7 day wrap-around of the 32-bit tick counter.
-				event.timestamp = GetTickCount64();
 
-				// The interval that the threshold is actually compared against,
-				// measured here because GetTickCount64 above cannot resolve it.
-				// Injected events are skipped on purpose: a replay from our own
-				// Smart Drag timer is not something the user did, and letting it
-				// reset the stamp would hide the next real interval.
-				event.is_injected = (pdata->flags & LLMHF_INJECTED) ||
-									(pdata->flags & LLMHF_LOWER_IL_INJECTED);
-				event.gap_us = 0;
-
-				if (!event.is_injected)
+				if (mouse_hook_build_event(wParam, pdata, GetTickCount64(), now_us, &event))
 				{
-					uint64_t now_us = qpc_now_us();
-					uint64_t previous_us = g_last_event_us[button];
-
-					if (now_us != 0)
+					LRESULT result = manager->callback(&event, manager->user_data);
+					if (result != 0)
 					{
-						if (previous_us != 0 && now_us >= previous_us)
-						{
-							uint64_t gap = now_us - previous_us;
-							event.gap_us = (gap > UINT32_MAX) ? UINT32_MAX : (uint32_t)gap;
-						}
-
-						g_last_event_us[button] = now_us;
+						outcome = result;
+						handled = true;
 					}
-				}
-
-				event.data = 0;
-
-				// For wheel events, store the signed delta in the data field
-				if (wParam == WM_MOUSEWHEEL)
-					event.data = (int32_t)GET_WHEEL_DELTA_WPARAM(pdata->mouseData);
-				else if (wParam == WM_MOUSEHWHEEL)
-					event.data = (int32_t)GET_WHEEL_DELTA_WPARAM(pdata->mouseData);
-
-				event.is_down = mouse_hook_is_button_down(wParam);
-				event.x = pdata->pt.x;
-				event.y = pdata->pt.y;
-
-				LRESULT result = manager->callback(&event, manager->user_data);
-				if (result != 0)
-				{
-					outcome = result;
-					handled = true;
 				}
 			}
 		}
@@ -179,11 +144,6 @@ bool mouse_hook_install(MouseHookManager *manager)
 
 	manager->installed = true;
 
-	// A reinstall starts with no history: keeping the old stamps would measure
-	// the first event after recovery against one from before it, which can be
-	// milliseconds or hours ago, and either answer is meaningless.
-	memset(g_last_event_us, 0, sizeof(g_last_event_us));
-
 	trace_lifecycle(TRACE_LIFE_HOOK_INSTALL);
 	return true;
 }
@@ -203,6 +163,54 @@ void mouse_hook_uninstall(MouseHookManager *manager)
 	manager->installed = false;
 	g_manager = NULL;
 	trace_lifecycle(TRACE_LIFE_HOOK_REMOVE);
+}
+
+// Signed wheel delta for a wheel message
+int32_t mouse_hook_wheel_delta(WPARAM msg, DWORD mouse_data)
+{
+	if (msg != WM_MOUSEWHEEL && msg != WM_MOUSEHWHEEL)
+		return 0;
+
+	return (int32_t)GET_WHEEL_DELTA_WPARAM(mouse_data);
+}
+
+// Translate one raw hook notification into a MouseEvent
+bool mouse_hook_build_event(WPARAM msg, PMSLLHOOKSTRUCT data,
+							uint64_t now_tick, uint64_t now_us, MouseEvent *out)
+{
+	if (!data || !out || msg == WM_MOUSEMOVE)
+		return false;
+
+	MouseButton button = mouse_hook_get_button(msg, data);
+
+	// Both ends are checked: the callback indexes per-button arrays with this
+	// value, so an out of range button would corrupt memory silently.
+	if (button < 0 || button >= MOUSE_BUTTON_COUNT)
+		return false;
+
+	out->button = button;
+
+	// GetTickCount64 is used instead of MSLLHOOKSTRUCT.time to stay immune to the
+	// 49.7 day wrap-around of the 32-bit tick counter.
+	out->timestamp = now_tick;
+
+	// Injected events carry no stamp: a replay from our own Smart Drag timer is not
+	// something the user did, and letting it reset a baseline would hide the next
+	// real one. now_us is 0 for them, and timestamp_us reports "no sample".
+	out->is_injected = (data->flags & LLMHF_INJECTED) ||
+					   (data->flags & LLMHF_LOWER_IL_INJECTED);
+	out->timestamp_us = out->is_injected ? 0 : now_us;
+
+	// For wheel events, store the signed delta in the data field
+	out->data = (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)
+					? mouse_hook_wheel_delta(msg, data->mouseData)
+					: 0;
+
+	out->is_down = mouse_hook_is_button_down(msg);
+	out->x = data->pt.x;
+	out->y = data->pt.y;
+
+	return true;
 }
 
 // Get button from WPARAM and MSLLHOOKSTRUCT

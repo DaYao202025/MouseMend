@@ -447,7 +447,8 @@ static void show_pane_text(HWND hDlg, SettingsWindow *window, int control_id, co
 // It answers the question the log raises: "is my mouse actually bad?". The
 // fastest gap is the tell - a switch that bounces produces a minimum far below
 // anything a finger can do - and the average is what makes that number readable.
-static void build_stats_text(const SettingsWindow *window, wchar_t *buffer, size_t buffer_count)
+static void build_stats_text(const SettingsWindow *window, const AppSnapshot *snapshot,
+							 wchar_t *buffer, size_t buffer_count)
 {
 	if (!buffer || buffer_count == 0)
 		return;
@@ -456,11 +457,21 @@ static void build_stats_text(const SettingsWindow *window, wchar_t *buffer, size
 
 	const SessionStats *session = &window->session;
 
+	// Counts are session deltas of the engine's lifetime counters, not a
+	// reconstruction from the ring: 256 entries hold 128 button clicks (down and
+	// up each), so a ring-derived total caps and even drops when the ring wraps
+	// between a press and its release. The gap figures below still come from the
+	// ring and describe the most recent window, which the text says.
+	const uint32_t clicks = (snapshot && snapshot->total_presses >= window->presses_base)
+								? snapshot->total_presses - window->presses_base
+								: 0;
+	const uint32_t blocks = (snapshot && snapshot->total_blocks >= window->blocks_base)
+								? snapshot->total_blocks - window->blocks_base
+								: 0;
+
 	// Nothing has happened since this window opened: the reassuring line beats a
-	// row of zeros. The lifetime counters are the tray's business, not this line's:
-	// a group that says "3 blocked" with an empty list under it is what used to
-	// happen when the two came from different places.
-	if (session->blocks == 0 && session->clicks == 0)
+	// row of zeros.
+	if (blocks == 0 && clicks == 0)
 	{
 		StringCchCopyW(buffer, buffer_count, lang_str(STR_BLOCKED_NONE));
 		return;
@@ -471,14 +482,14 @@ static void build_stats_text(const SettingsWindow *window, wchar_t *buffer, size
 	if (session->gap_samples == 0)
 	{
 		StringCchPrintfW(buffer, buffer_count, lang_str(STR_STATS_CLICKS_FMT),
-						 (unsigned)session->blocks, (unsigned)session->clicks);
+						 (unsigned)blocks, (unsigned)clicks);
 		return;
 	}
 
 	uint64_t average = session->gap_sum_ms / session->gap_samples;
 
 	StringCchPrintfW(buffer, buffer_count, lang_str(STR_STATS_SUMMARY_FMT),
-					 (unsigned)session->blocks, (unsigned)session->clicks,
+					 (unsigned)blocks, (unsigned)clicks,
 					 (unsigned)session->gap_min_ms, (unsigned)session->gap_max_ms,
 					 (unsigned)average);
 }
@@ -573,7 +584,7 @@ static void refresh_live(HWND hDlg, SettingsWindow *window)
 	// Only touch a control when its text actually changed: repainting identical
 	// strings every tick is pointless work on the thread that also runs the hook.
 	wchar_t stats[SETTINGS_STATS_SIZE];
-	build_stats_text(window, stats, ARRAYSIZE(stats));
+	build_stats_text(window, &snapshot, stats, ARRAYSIZE(stats));
 
 	if (wcscmp(stats, window->last_stats) != 0)
 	{
@@ -676,6 +687,20 @@ static void clear_logs(HWND hDlg, SettingsWindow *window)
 
 	window->live_revision = 0xFFFFFFFFu;
 	show_log(hDlg, IDC_LIVELOG, L"");
+
+	// "Start over" covers the counts too: the engine's totals become the new
+	// baseline, and the gap window restarts with the empty panes.
+	window->session_start_tick = GetTickCount64();
+
+	if (window->snapshot)
+	{
+		AppSnapshot base = {0};
+		window->snapshot(&base, window->snapshot_user);
+		window->presses_base = base.total_presses;
+		window->blocks_base = base.total_blocks;
+	}
+
+	window->last_stats[0] = L'\0';
 
 	refresh_live(hDlg, window);
 }
@@ -1836,11 +1861,18 @@ static void open_log_folder(HWND hDlg, SettingsWindow *window)
 // never reset twice for the same state.
 static void set_anim_rate(HWND hDlg, SettingsWindow *window, bool fast)
 {
-	if (!window || window->anim_fast == fast)
+	if (!window)
+		return;
+
+	// The timer must exist even when the rate is unchanged: if SetTimer failed,
+	// anim_fast still records what was asked for, and a same-rate call would skip
+	// the retry that is the only way back. anim_timer_set is the fact, not the wish.
+	if (window->anim_timer_set && window->anim_fast == fast)
 		return;
 
 	window->anim_fast = fast;
-	SetTimer(hDlg, SETTINGS_TIMER_ANIM, fast ? SETTINGS_ANIM_MS : SETTINGS_ANIM_IDLE_MS, NULL);
+	window->anim_timer_set =
+		SetTimer(hDlg, SETTINGS_TIMER_ANIM, fast ? SETTINGS_ANIM_MS : SETTINGS_ANIM_IDLE_MS, NULL) != 0;
 }
 
 // Stop the live work of a window that is about to leave the screen
@@ -1855,7 +1887,10 @@ static void suspend_live(HWND hDlg, SettingsWindow *window)
 	KillTimer(hDlg, SETTINGS_TIMER_ANIM);
 
 	if (window)
+	{
 		window->anim_fast = false;
+		window->anim_timer_set = false;
+	}
 
 	if (window && window->trace)
 		event_trace_set_capture(window->trace, NULL);
@@ -1943,6 +1978,16 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 		// The blocked group's session starts now: it describes what happens while
 		// this window is open, not what happened before it.
 		window->session_start_tick = GetTickCount64();
+
+		// The engine's lifetime counters at the moment this session starts. The
+		// header shows today's work as a delta; see build_stats_text.
+		if (window->snapshot)
+		{
+			AppSnapshot base = {0};
+			window->snapshot(&base, window->snapshot_user);
+			window->presses_base = base.total_presses;
+			window->blocks_base = base.total_blocks;
+		}
 		memset(&window->session, 0, sizeof(window->session));
 		window->blocked_revision = 0xFFFFFFFFu; // first tick rebuilds it
 
@@ -1952,7 +1997,10 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 		window->pending_panes = 0;
 		window->panes_painted_ms = 0;
 		window->anim_fast = false;
+		window->anim_timer_set = false;
 		window->last_anim_ms = GetTickCount64();
+		window->anim_last_tick = window->last_anim_ms;
+		window->anim_restarts = 0;
 		ripple_view_reset(&window->ripple);
 
 		// The strip starts on the verdict block: block 0 is the resting state, so
@@ -1968,13 +2016,23 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 		if (window->trace)
 			event_trace_clear(window->trace);
 
+		// Fonts are created in pixels, so they have to be built for the DPI of the
+		// monitor this window is on. The process-wide value is the login-time
+		// system DPI and stayed at 96 when an already running display moved to
+		// 125%, which left these two fonts a size smaller than the dialog around
+		// them.
+		const int dpi = ui_dpi_window(hDlg);
+
 		// The status line answers "is it working", so it gets a bold font
 		NONCLIENTMETRICSW metrics = {0};
 		metrics.cbSize = sizeof(metrics);
 
 		if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0))
 		{
+			// The metrics come back for the system DPI; the height is the one value
+			// that has to follow the monitor's.
 			metrics.lfMessageFont.lfWeight = FW_BOLD;
+			metrics.lfMessageFont.lfHeight = MulDiv(metrics.lfMessageFont.lfHeight, dpi, 96);
 			window->status_font = CreateFontIndirectW(&metrics.lfMessageFont);
 
 			if (window->status_font)
@@ -1990,9 +2048,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 		// The three panes use a fixed pitch font: every Latin character is exactly
 		// one cell wide and a CJK glyph exactly two, so padding the cells is all it
 		// takes to line the columns up in both languages.
-		HDC screen = GetDC(hDlg);
-		int font_height = -MulDiv(LOG_PANE_FONT_PIXELS, GetDeviceCaps(screen, LOGPIXELSY), 96);
-		ReleaseDC(hDlg, screen);
+		int font_height = -MulDiv(LOG_PANE_FONT_PIXELS, dpi, 96);
 
 		window->log_font = CreateFontW(font_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
 									   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -2090,11 +2146,33 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 			// human to read, not an animation, and the revision check inside means
 			// an idle window does no work at all here.
 			render_live_log(hDlg, window);
+
+			// The ANIM timer has no notification when it dies: SetTimer can fail,
+			// and Windows offers no "is it alive" query. This timer is known to be
+			// alive, so it watches the last ANIM tick and restarts a dead one.
+			// anim_timer_set is cleared first: set_anim_rate would otherwise trust
+			// the stale flag and skip the very SetTimer that is the recovery.
+			const uint64_t now_ms = GetTickCount64();
+
+			if (IsWindowVisible(hDlg) &&
+				(!window->anim_timer_set || now_ms - window->anim_last_tick > 2000u))
+			{
+				window->anim_restarts++;
+				window->anim_timer_set = false;
+				set_anim_rate(hDlg, window, false);
+				window->anim_last_tick = now_ms;
+			}
+
 			return TRUE;
 		}
 
 		if (wParam == SETTINGS_TIMER_ANIM)
 		{
+			// A tick proves the timer exists; the REFRESH heartbeat reads this to
+			// tell a dead timer from a quiet one.
+			window->anim_last_tick = GetTickCount64();
+			window->anim_timer_set = true;
+
 			unsigned changed = drain_trace(hDlg, window);
 
 			// The blocked group rides its own source: the history ring, which is the
@@ -2285,6 +2363,16 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 		// used to be.
 		if (window)
 			update_capture_rect(hDlg, window);
+
+		// The status bar never follows the client on its own, and a dialog does
+		// not forward WM_SIZE to its children (status_bar.h). Without this call it
+		// stays where WM_INITDIALOG put it - at the bottom of the template's
+		// height, which is only the bottom of the window while the dialog still
+		// has that height. Once the dialog is taller it becomes a strip across the
+		// test area, sitting over the button row. A move leaves the size alone, so
+		// only a resize needs the bar re-placed.
+		if (message == WM_SIZE)
+			status_bar_resize(hDlg, IDC_STATUSBAR);
 		return TRUE;
 
 	case WM_DESTROY:
@@ -2299,6 +2387,7 @@ static INT_PTR CALLBACK settings_dialog_proc(HWND hDlg, UINT message, WPARAM wPa
 				event_trace_set_capture(window->trace, NULL);
 
 			window->hwnd = NULL;
+			window->anim_timer_set = false;
 			ripple_view_reset(&window->ripple);
 			ripple_view_release();
 

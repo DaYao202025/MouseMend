@@ -23,6 +23,12 @@
 #define IDM_TOGGLE_OPEN_ON_START (WM_USER + 21)
 #define IDM_TOGGLE_NOTIFY (WM_USER + 15)
 #define IDM_TOGGLE_LOG (WM_USER + 16)
+// Settings window only: rebuild the windows after a display scale change instead
+// of asking. No tray entry - the tray has no scale-change moment to explain it.
+#define IDM_TOGGLE_AUTO_REBUILD (WM_USER + 24)
+// Settings window only: ask before quitting instead of closing at once. No tray
+// entry: the tray's 退出 is where the question appears, not where it is configured.
+#define IDM_TOGGLE_CONFIRM_EXIT (WM_USER + 25)
 // Opens the check-up window (the one with the test area). The tray's entry is
 // labelled 鼠标体检..., which is exactly what it does - the name used to be
 // IDM_OPEN_SETTINGS because that window was called "settings" before 2.6.0.
@@ -53,6 +59,34 @@
 //   wParam = MouseButton, lParam = milliseconds (THRESHOLD_MIN_VALUE..MAX_VALUE)
 // The receiver validates both and drops anything out of range.
 #define WM_APP_SET_THRESHOLD (WM_APP + 22)
+
+// Absolute monitored state, sent by the settings window's check boxes.
+//
+// The tray toggles relative to whatever is current, and that is fine for a menu
+// item nobody else touches. Two pages committed in a fixed order are not: the
+// master switch and a per-button switch both flip the same array, so ticking
+// "protect the mouse" and then ticking X1 used to leave X1 switched off again.
+// The window therefore sends the value the user actually ticked:
+//   WM_APP_SET_ALL_MONITORED  lParam = 0 off / non-zero on
+//   WM_APP_SET_MONITORED      wParam = MouseButton, lParam = 0 off / non-zero on
+// The receiver validates the button index and applies it as an absolute value.
+#define WM_APP_SET_ALL_MONITORED (WM_APP + 23)
+#define WM_APP_SET_MONITORED (WM_APP + 24)
+
+// Restart the program, asked for by the settings window after a display scaling
+// change. The window cannot do this itself: the single-instance mutex lives in
+// main.c, and it has to be released before the replacement starts or the new
+// process sees a running copy and exits.
+#define WM_APP_RESTART (WM_APP + 25)
+
+// Rebuild the check-up and settings windows at the new display scale, posted by
+// the WM_SETTINGCHANGE handler.
+//
+// Posted rather than handled in place: destroying a window from inside its own
+// DPI notification runs WM_DESTROY while the dialog procedure that received the
+// notification is still on the stack. One posted message per change; the
+// broadcast arrives twice.
+#define WM_APP_REBUILD_WINDOWS (WM_APP + 26)
 #define WM_APP_LOG_FLUSH (WM_APP + 11)
 #define WM_APP_STATE_CHANGED (WM_APP + 12)
 

@@ -320,7 +320,7 @@ def classify(expr, decls):
 def collect_sources():
     files = []
     for base, dirs, names in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d not in ("bin", "obj", ".vs", ".codebuddy", "Log")]
+        dirs[:] = [d for d in dirs if d not in ("bin", "obj", ".vs", ".codebuddy", "Log", "backup")]
         for name in names:
             if name.endswith(".c"):
                 files.append(os.path.join(base, name))

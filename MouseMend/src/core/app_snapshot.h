@@ -58,6 +58,7 @@ typedef struct
 
 	// Globals
 	uint32_t total_blocks;
+	uint32_t total_presses; // Button presses seen since start (releases/wheels excluded)
 	uint32_t hook_events;	  // Events delivered by the hook since start
 	uint32_t hook_recoveries; // Times Windows dropped the hook and we reinstalled
 	bool hook_active;

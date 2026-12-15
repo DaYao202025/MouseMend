@@ -20,12 +20,6 @@ static void apply_language(HWND hDlg)
 	StringCchPrintfW(version_text, ARRAYSIZE(version_text),
 					 lang_str(STR_ABOUT_VERSION_FMT), APP_VERSION_STRING_W);
 
-	// The only thing this dialog says about where the code came from. A user
-	// asking "where did this come from" gets a working link, not a name.
-	wchar_t origin_text[256];
-	StringCchPrintfW(origin_text, ARRAYSIZE(origin_text),
-					 lang_str(STR_ABOUT_ORIGIN_FMT), APP_ORIGIN_URL_W);
-
 	SetWindowTextW(hDlg, lang_str(STR_ABOUT));
 
 	SetDlgItemTextW(hDlg, IDC_ABOUT_TITLE, lang_str(STR_APP_NAME));
@@ -33,8 +27,6 @@ static void apply_language(HWND hDlg)
 	SetDlgItemTextW(hDlg, IDC_ABOUT_DESC, lang_str(STR_ABOUT_DESC));
 	SetDlgItemTextW(hDlg, IDC_ABOUT_FEATURES, lang_str(STR_ABOUT_FEATURES));
 	SetDlgItemTextW(hDlg, IDC_ABOUT_LIMITS, lang_str(STR_ABOUT_LIMITS));
-	SetDlgItemTextW(hDlg, IDC_ABOUT_ORIGIN, origin_text);
-	SetDlgItemTextW(hDlg, IDC_ABOUT_WEBSITE, lang_str(STR_ABOUT_WEBSITE_BUTTON));
 	SetDlgItemTextW(hDlg, IDC_ABOUT_CLOSE, lang_str(STR_ABOUT_CLOSE_BUTTON));
 }
 
@@ -73,12 +65,6 @@ static INT_PTR CALLBACK about_dialog_proc(HWND hDlg, UINT message, WPARAM wParam
 		case IDCANCEL:
 		case IDC_ABOUT_CLOSE:
 			EndDialog(hDlg, 0);
-			return TRUE;
-
-		case IDC_ABOUT_WEBSITE:
-			// The project page is the only link out of the application, and it is
-			// never opened automatically: the user has to click it.
-			ShellExecuteW(hDlg, L"open", APP_ORIGIN_URL_W, NULL, NULL, SW_SHOWNORMAL);
 			return TRUE;
 
 		default:
@@ -126,4 +112,9 @@ void about_window_close(void)
 {
 	if (g_about_window && IsWindow(g_about_window))
 		PostMessageW(g_about_window, WM_CLOSE, 0, 0);
+}
+
+bool about_window_is_open(void)
+{
+	return g_about_window && IsWindow(g_about_window);
 }

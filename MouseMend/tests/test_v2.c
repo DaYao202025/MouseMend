@@ -271,6 +271,35 @@ void test_app_controller(void)
 	app_controller_tick(NULL, 0);
 	CHECK(app_controller_commit(NULL) == false);
 
+	// The three setters the tray used to bypass. Until they notified, the settings
+	// window kept showing whatever it read when it opened: pausing or ticking
+	// "start with Windows" from the tray changed real state and no pixel.
+	//
+	// set_autostart is not asserted here on purpose: it writes the HKCU Run entry,
+	// and a unit test that can disable the author's autostart is a side effect, not
+	// a test. Its notify is checked by hand from the tray and by reading the one
+	// line it adds.
+	{
+		ContextFilter filter;
+		context_filter_init(&filter);
+		app_controller_attach_context(&controller, &filter);
+
+		g_observer_calls = 0;
+
+		app_controller_set_open_window_on_start(&controller, true);
+		CHECK(prefs.open_window_on_start == true);
+		CHECK(g_observer_calls == 1);
+
+		app_controller_set_pause(&controller, 5);
+		CHECK(g_observer_calls == 2);
+		CHECK(context_filter_is_paused(&filter, GetTickCount64()));
+
+		// Resuming counts too: the countdown has to disappear without a reopen
+		app_controller_set_pause(&controller, 0);
+		CHECK(g_observer_calls == 3);
+		CHECK(!context_filter_is_paused(&filter, GetTickCount64()));
+	}
+
 	debounce_cleanup(&debounce);
 }
 
@@ -284,6 +313,15 @@ void test_block_log(void)
 	BlockLogQueue queue;
 	CHECK(block_log_init(&queue));
 
+	DebounceDecision d50;
+	memset(&d50, 0, sizeof(d50));
+	d50.threshold_ms = 50;
+	d50.reason = DEBOUNCE_REASON_BLOCK_THRESHOLD;
+	d50.elapsed_us = 12345;
+
+	DebounceDecision d60 = d50;
+	d60.threshold_ms = 60;
+
 	BlockLogEntry entry;
 
 	// Empty queue
@@ -291,8 +329,8 @@ void test_block_log(void)
 	CHECK(!block_log_pop(&queue, &entry));
 
 	// FIFO order
-	CHECK(block_log_push(&queue, MOUSE_BUTTON_LEFT, true, 100, 50, L"chrome.exe"));
-	CHECK(block_log_push(&queue, MOUSE_BUTTON_RIGHT, false, 200, 60, NULL));
+	CHECK(block_log_push(&queue, MOUSE_BUTTON_LEFT, true, 100, &d50, 9000, true, L"chrome.exe"));
+	CHECK(block_log_push(&queue, MOUSE_BUTTON_RIGHT, false, 200, &d60, 0, false, NULL));
 	CHECK(block_log_count(&queue) == 2);
 
 	CHECK(block_log_pop(&queue, &entry));
@@ -317,7 +355,7 @@ void test_block_log(void)
 
 	// Overflow drops the oldest entry and counts it
 	for (int i = 0; i < BLOCK_LOG_RING_SIZE + 5; i++)
-		CHECK(block_log_push(&queue, MOUSE_BUTTON_MIDDLE, true, (uint64_t)i, 50, NULL));
+		CHECK(block_log_push(&queue, MOUSE_BUTTON_MIDDLE, true, (uint64_t)i, &d50, 0, false, NULL));
 
 	CHECK(block_log_count(&queue) == BLOCK_LOG_RING_SIZE);
 	CHECK(block_log_dropped(&queue) == 5);
@@ -326,8 +364,8 @@ void test_block_log(void)
 	CHECK(entry.elapsed_ms == 5); // the first five were dropped
 
 	// Invalid buttons are rejected
-	CHECK(!block_log_push(&queue, (MouseButton)MOUSE_BUTTON_COUNT, true, 0, 50, L"a.exe"));
-	CHECK(!block_log_push(NULL, MOUSE_BUTTON_LEFT, true, 0, 50, L"a.exe"));
+	CHECK(!block_log_push(&queue, (MouseButton)MOUSE_BUTTON_COUNT, true, 0, &d50, 0, false, L"a.exe"));
+	CHECK(!block_log_push(NULL, MOUSE_BUTTON_LEFT, true, 0, &d50, 0, false, L"a.exe"));
 	CHECK(!block_log_pop(NULL, &entry));
 
 	// Slugs are stable and language independent
@@ -362,10 +400,13 @@ void test_block_log(void)
 	CHECK(wcscmp(day, L"20261122") == 0);
 
 	BlockLogEntry sample;
+	ZeroMemory(&sample, sizeof(sample));
 	sample.elapsed_ms = 0;
 	sample.button = MOUSE_BUTTON_X1;
 	sample.is_down = true;
 	sample.threshold_ms = 55;
+	sample.elapsed_us = 12345;
+	sample.reason = DEBOUNCE_REASON_BLOCK_WHEEL_REVERSAL;
 	sample.process[0] = L'\0';
 
 	wchar_t line[256];
@@ -375,6 +416,49 @@ void test_block_log(void)
 	CHECK(wcsstr(line, L"pressed") != NULL);
 	CHECK(wcsstr(line, L"threshold=55") != NULL);
 	CHECK(wcsstr(line, L"\r\n") != NULL);
+
+	// The verdict's own inputs travel with the line: without the interval, a 2 ms
+	// contact bounce and a 40 ms one look identical in the file.
+	CHECK(wcsstr(line, L"elapsed_us=12345") != NULL);
+	CHECK(wcsstr(line, L"reason=wheel") != NULL);
+	CHECK(wcsstr(line, L"chatter=no") != NULL);
+	CHECK(wcsstr(line, L"first=no") != NULL);
+	CHECK(wcsstr(line, L"defer=no") != NULL);
+
+	// Every line has the same column count, which is what makes the file open as a
+	// table: ten fields, so nine tabs.
+	{
+		int tabs = 0;
+
+		for (const wchar_t *scan = line; *scan; scan++)
+		{
+			if (*scan == L'\t')
+				tabs++;
+		}
+
+		CHECK(tabs == 10);
+	}
+
+	// The dwell the chatter rule read: a number when there is a press to measure,
+	// "-" when there is not - never a missing column.
+	CHECK(wcsstr(line, L"dwell=-") != NULL);
+	sample.has_dwell = true;
+	sample.dwell_us = 8000;
+	CHECK(block_log_format_line(&sample, &base, line, ARRAYSIZE(line)));
+	CHECK(wcsstr(line, L"dwell_us=8000") != NULL);
+	sample.has_dwell = false;
+	sample.dwell_us = 0;
+
+	// The flags are written as words, not as 0/1: a column read by a person should
+	// not need a legend to be understood.
+	sample.previous_was_chatter = true;
+	sample.first_event = true;
+	sample.deferred = true;
+	CHECK(block_log_format_line(&sample, &base, line, ARRAYSIZE(line)));
+	CHECK(wcsstr(line, L"chatter=yes\tfirst=yes\tdefer=yes") != NULL);
+	sample.previous_was_chatter = false;
+	sample.first_event = false;
+	sample.deferred = false;
 
 	// The program name has a column of its own, straight after the time. This is
 	// the whole point of the change: "left pressed" alone never said in which
@@ -412,7 +496,7 @@ void test_block_log(void)
 	// and `BlockLogQueue small;` then reads as two types in a row.
 	BlockLogQueue long_name_queue;
 	CHECK(block_log_init(&long_name_queue));
-	CHECK(block_log_push(&long_name_queue, MOUSE_BUTTON_LEFT, true, 0, 50, long_name));
+	CHECK(block_log_push(&long_name_queue, MOUSE_BUTTON_LEFT, true, 0, &d50, 0, false, long_name));
 	CHECK(block_log_pop(&long_name_queue, &entry));
 	CHECK(wcslen(entry.process) == BLOCK_LOG_PROCESS_CHARS - 1);
 	CHECK(wcsncmp(entry.process, long_name, BLOCK_LOG_PROCESS_CHARS - 1) == 0);
@@ -420,7 +504,7 @@ void test_block_log(void)
 
 	block_log_cleanup(&queue);
 	CHECK(block_log_count(&queue) == 0);
-	CHECK(!block_log_push(&queue, MOUSE_BUTTON_LEFT, true, 0, 50, NULL));
+	CHECK(!block_log_push(&queue, MOUSE_BUTTON_LEFT, true, 0, &d50, 0, false, NULL));
 }
 
 // Exercise the real file writer in a throwaway directory.
@@ -599,6 +683,60 @@ void test_block_log_files(void)
 	// An empty batch is not a failure
 	CHECK(block_log_write_many(directory, &base, batch, 0) == 0);
 	CHECK(block_log_write_many(NULL, &base, batch, 3) == 0);
+
+	// Retention: day files older than the window go, everything else stays
+	//
+	// This is the one destructive path in the program, so it gets a real
+	// directory: a file named after a date two years ago, one named today, and one
+	// that is not a day file at all.
+	{
+		wchar_t old_path[MAX_PATH];
+		wchar_t today_path[MAX_PATH];
+		wchar_t other_path[MAX_PATH];
+		wchar_t today[16];
+
+		SYSTEMTIME now;
+		GetLocalTime(&now);
+		StringCchPrintfW(today, ARRAYSIZE(today), L"%04u%02u%02u", (unsigned)now.wYear,
+						 (unsigned)now.wMonth, (unsigned)now.wDay);
+
+		StringCchPrintfW(old_path, ARRAYSIZE(old_path), L"%s\\20200101.log", directory);
+		StringCchPrintfW(today_path, ARRAYSIZE(today_path), L"%s\\%s.log", directory, today);
+		StringCchPrintfW(other_path, ARRAYSIZE(other_path), L"%s\\notes.log", directory);
+
+		HANDLE probe = INVALID_HANDLE_VALUE;
+
+		probe = CreateFileW(old_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+		if (probe != INVALID_HANDLE_VALUE)
+			CloseHandle(probe);
+
+		probe = CreateFileW(today_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+		if (probe != INVALID_HANDLE_VALUE)
+			CloseHandle(probe);
+
+		probe = CreateFileW(other_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+		if (probe != INVALID_HANDLE_VALUE)
+			CloseHandle(probe);
+
+		// Both files exist before the prune: without this the "old file is gone"
+		// assertion would pass on a file that was never created, which is the way a
+		// destructive test ends up testing nothing.
+		CHECK(GetFileAttributesW(old_path) != INVALID_FILE_ATTRIBUTES);
+		CHECK(GetFileAttributesW(today_path) != INVALID_FILE_ATTRIBUTES);
+
+		CHECK(block_log_prune(directory, BLOCK_LOG_KEEP_DAYS));
+		CHECK(GetFileAttributesW(old_path) == INVALID_FILE_ATTRIBUTES);
+		CHECK(GetFileAttributesW(today_path) != INVALID_FILE_ATTRIBUTES);
+
+		// A name that is not eight digits and .log is not ours to delete
+		CHECK(GetFileAttributesW(other_path) != INVALID_FILE_ATTRIBUTES);
+
+		// A window of zero would mean "delete everything", so it is refused
+		CHECK(!block_log_prune(directory, 0));
+
+		DeleteFileW(today_path);
+		DeleteFileW(other_path);
+	}
 
 	// Clean up
 	DeleteFileW(file_path);

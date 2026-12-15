@@ -189,6 +189,13 @@ bool settings_shell_open(SettingsShell *shell, HINSTANCE instance, HWND owner,
 void settings_shell_close(SettingsShell *shell);
 bool settings_shell_is_open(const SettingsShell *shell);
 
+// True when the window holds no unsaved edits, or the user agrees to lose them.
+//
+// The window has to be destroyed and re-created when the display scale changes;
+// a draft lives in the controls, so it cannot survive that. Same question the
+// close button asks, exposed so the DPI rebuild can ask it before it starts.
+bool settings_shell_confirm_discard(SettingsShell *shell);
+
 // Re-read the mirror and refill the visible page. Called when any setting
 // changed, from either view. This is also where a change made elsewhere is
 // detected - there is no second notification path that could be forgotten at a

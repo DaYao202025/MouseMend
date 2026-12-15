@@ -52,6 +52,8 @@ bool settings_mirror_same_settings(const SettingsMirror *a, const SettingsMirror
 		pa->log_blocks != pb->log_blocks ||
 		pa->learning_enabled != pb->learning_enabled ||
 		pa->open_window_on_start != pb->open_window_on_start ||
+		pa->auto_rebuild_windows != pb->auto_rebuild_windows ||
+		pa->confirm_on_exit != pb->confirm_on_exit ||
 		pa->intro_shown != pb->intro_shown ||
 		a->autostart != b->autostart ||
 		a->snapshot.hybrid != b->snapshot.hybrid ||

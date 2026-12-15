@@ -14,6 +14,8 @@
 // setting belongs in one of the two tables, and adding a row is part of adding
 // the setting, not an afterthought.
 //
+//   AutoRebuildWindows DWORD   0/1   rebuild the windows after a display scale change
+//   ConfirmOnExit     DWORD    0/1   ask before the tray's 退出 closes the program
 //   DragDistance      DWORD    px    movement above which a press counts as a drag
 //   HybridHeuristic   DWORD    0/1   hybrid drag detection
 //   IntroShown        DWORD    0/1   first-run balloon already displayed
@@ -41,7 +43,33 @@ typedef struct
 	// window, whatever this says: a user who double-clicks a program and gets
 	// nothing would reasonably call that a bug.
 	bool open_window_on_start;
+
+	// Whether a display-scale change rebuilds the windows without asking. When
+	// off, the change asks first and offers a restart, which is what the program
+	// did before the rebuild existed. Default true: when the rebuild works it is
+	// invisible, and a prompt on every scale change is noise.
+	bool auto_rebuild_windows;
+
+	// Whether the tray's 退出 asks before it does anything.
+	//
+	// A tray program that disappears on one click takes the protection with it, and
+	// that click is easy to make by accident. The question makes it deliberate. Its
+	// text names the page where the question can be turned off: a prompt with no
+	// way out is the annoyance this program exists to remove.
+	//
+	// Default true. A user who chose to stop protecting should be told that is what
+	// the click does, once, and then be allowed to silence it.
+	bool confirm_on_exit;
 } Preferences;
+
+// Whether quitting has to ask first
+//
+// The rule lives here rather than in the message loop so it can be exercised
+// without a window: the only input is the preference.
+static __inline bool preferences_confirm_exit(const Preferences *prefs)
+{
+	return prefs != NULL && prefs->confirm_on_exit;
+}
 
 // Whether the check-up window should appear for this launch
 //

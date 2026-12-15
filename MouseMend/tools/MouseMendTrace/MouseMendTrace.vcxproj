@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <!-- Self-test build. Same sources as the product, plus MOUSEMEND_TRACE.
        It is built into tools/bin and is never distributed: the shipping
@@ -180,6 +180,7 @@
     <ClCompile Include="..\..\src\core\context_store.c" />
     <ClCompile Include="..\..\src\core\status_notice.c" />
     <ClCompile Include="..\..\src\core\command_classify.c" />
+    <ClCompile Include="..\..\src\core\tray_notify.c" />
     <ClCompile Include="..\..\src\core\app_capabilities.c" />
     <ClCompile Include="..\..\src\ui\about_window.c" />
     <ClCompile Include="..\..\src\ui\help_window.c" />
@@ -194,10 +195,10 @@
     <ClCompile Include="..\..\src\ui\pages\page_thresholds.c" />
     <ClCompile Include="..\..\src\ui\pages\page_diagnostics.c" />
     <ClCompile Include="..\..\src\ui\pages\page_learning.c" />
-    <ClCompile Include="..\..\src\ui\chart.c" />
     <ClCompile Include="..\..\src\ui\pages\page_context_list.c" />
     <ClCompile Include="..\..\src\ui\status_bar.c" />
     <ClCompile Include="..\..\src\ui\ui_dpi.c" />
+    <ClCompile Include="..\..\src\ui\ui_tooltip.c" />
     <ClCompile Include="..\..\src\ui\window_layout.c" />
     <ClCompile Include="..\..\src\ui\tray_icon.c" />
     <ClCompile Include="..\..\src\utils\autostart.c" />

@@ -5,7 +5,9 @@
 #include <stdio.h>
 #include <wchar.h>
 #include <windows.h>
+#include <shellapi.h>
 #include <strsafe.h>
+#include <string.h>
 
 #include "test_common.h"
 #include "../menu_ids.h"
@@ -15,6 +17,7 @@
 #include "../src/core/debouncer.h"
 #include "../src/core/event_trace.h"
 #include "../src/core/mouse_hook.h"
+#include "../src/core/tray_notify.h"
 #include "../src/core/notify_policy.h"
 #include "../src/core/event_history.h"
 #include "../src/core/signal_ring.h"
@@ -23,7 +26,6 @@
 #include "../src/core/app_capabilities.h"
 #include "../src/core/context_filter.h"
 #include "../src/core/settings_mirror.h"
-#include "../src/ui/chart.h"
 #include "../src/core/learning_service.h"
 #include "../src/core/status_notice.h"
 #include "../src/ui/language.h"
@@ -166,6 +168,268 @@ static void test_menu_id_uniqueness(void)
 	CHECK(!menu_id_is_threshold_preset(0, &button, &index));
 	CHECK(!menu_id_is_threshold_custom(0, &button, MOUSE_BUTTON_COUNT));
 	CHECK(!menu_id_is_threshold_preset(IDM_THRESHOLD_CUSTOM, &button, &index));
+}
+
+// Verify that the window messages carrying values are all distinct
+//
+// The main window dispatches them by number in a switch, so two definitions that
+// happen to share a number do not collide at compile time - one of them simply
+// becomes unreachable, and the only symptom is a control that does nothing.
+// menu id uniqueness above covers the IDM_* ranges and says nothing about these.
+static void test_wm_app_message_uniqueness(void)
+{
+	printf("wm app message ids\n");
+
+	const UINT ids[] = {
+		WM_APP_NOTIFY_BLOCKED,
+		WM_APP_LOG_FLUSH,
+		WM_APP_STATE_CHANGED,
+		WM_APP_ADD_EXE,
+		WM_APP_ADD_EXE_FILE,
+		WM_APP_SET_THRESHOLD,
+		WM_APP_SET_ALL_MONITORED,
+		WM_APP_SET_MONITORED,
+		WM_APP_RESTART,
+		WM_APP_REBUILD_WINDOWS,
+	};
+
+	for (size_t i = 0; i < ARRAYSIZE(ids); i++)
+	{
+		CHECK(ids[i] >= (UINT)WM_APP);
+
+		for (size_t j = i + 1; j < ARRAYSIZE(ids); j++)
+			CHECK(ids[i] != ids[j]);
+	}
+}
+
+// Verify that raw hook messages are decoded to the right button
+//
+// The hook callback indexes per-button arrays with this value, so a wrong answer
+// is not cosmetic: the click would be filtered with another button's threshold,
+// or counted into another button's statistics. Both functions are pure and take
+// no state, yet nothing in this suite touched them - the hook was covered only
+// by "the program still runs", which cannot see a swapped index.
+static void test_hook_button_decode(void)
+{
+	printf("hook button decode\n");
+
+	MSLLHOOKSTRUCT data;
+	ZeroMemory(&data, sizeof(data));
+
+	CHECK(mouse_hook_get_button(WM_LBUTTONDOWN, &data) == MOUSE_BUTTON_LEFT);
+	CHECK(mouse_hook_get_button(WM_LBUTTONUP, &data) == MOUSE_BUTTON_LEFT);
+	CHECK(mouse_hook_get_button(WM_RBUTTONDOWN, &data) == MOUSE_BUTTON_RIGHT);
+	CHECK(mouse_hook_get_button(WM_RBUTTONUP, &data) == MOUSE_BUTTON_RIGHT);
+	CHECK(mouse_hook_get_button(WM_MBUTTONDOWN, &data) == MOUSE_BUTTON_MIDDLE);
+	CHECK(mouse_hook_get_button(WM_MBUTTONUP, &data) == MOUSE_BUTTON_MIDDLE);
+	CHECK(mouse_hook_get_button(WM_MOUSEWHEEL, &data) == MOUSE_BUTTON_WHEEL);
+	CHECK(mouse_hook_get_button(WM_MOUSEHWHEEL, &data) == MOUSE_BUTTON_HWHEEL);
+
+	// Delivered by the hook but not tracked by the engine: they must not be
+	// mistaken for one of the seven axes.
+	CHECK(mouse_hook_get_button(WM_MOUSEMOVE, &data) == MOUSE_BUTTON_UNKNOWN);
+	CHECK(mouse_hook_get_button(WM_LBUTTONDBLCLK, &data) == MOUSE_BUTTON_UNKNOWN);
+
+	// XBUTTON1/X2 ride in the high word of mouseData, not in wParam: swapping
+	// them would silently apply X1's threshold to X2's clicks.
+	data.mouseData = (DWORD)(XBUTTON1 << 16);
+	CHECK(mouse_hook_get_button(WM_XBUTTONDOWN, &data) == MOUSE_BUTTON_X1);
+	CHECK(mouse_hook_get_button(WM_XBUTTONUP, &data) == MOUSE_BUTTON_X1);
+
+	data.mouseData = (DWORD)(XBUTTON2 << 16);
+	CHECK(mouse_hook_get_button(WM_XBUTTONDOWN, &data) == MOUSE_BUTTON_X2);
+	CHECK(mouse_hook_get_button(WM_XBUTTONUP, &data) == MOUSE_BUTTON_X2);
+
+	// Press versus release decides whether the event opens or closes a click.
+	CHECK(mouse_hook_is_button_down(WM_LBUTTONDOWN));
+	CHECK(mouse_hook_is_button_down(WM_RBUTTONDOWN));
+	CHECK(mouse_hook_is_button_down(WM_MBUTTONDOWN));
+	CHECK(mouse_hook_is_button_down(WM_XBUTTONDOWN));
+	CHECK(!mouse_hook_is_button_down(WM_LBUTTONUP));
+	CHECK(!mouse_hook_is_button_down(WM_MOUSEWHEEL));
+}
+
+// Verify the two arithmetic helpers the hook callback depends on
+//
+// Both used to live inline in the callback, which runs on every mouse event and
+// cannot be entered from a test: a mistake there shows up as "the filter feels
+// wrong", the least diagnosable symptom this program can produce.
+static void test_hook_arithmetic(void)
+{
+	printf("hook wheel delta\n");
+
+	// Wheel deltas: the sign is what the reversal rule keys on. The delta sits in
+	// the high word, so it must be built as a DWORD - narrowing it to WORD first
+	// is what made the first version of this test expect 120 and get 0.
+	CHECK(mouse_hook_wheel_delta(WM_MOUSEWHEEL, (DWORD)(120 << 16)) == 120);
+	CHECK(mouse_hook_wheel_delta(WM_MOUSEWHEEL, ((DWORD)(unsigned short)-120) << 16) == -120);
+	CHECK(mouse_hook_wheel_delta(WM_MOUSEWHEEL, 0) == 0);
+	CHECK(mouse_hook_wheel_delta(WM_MOUSEHWHEEL, (DWORD)(120 << 16)) == 120);
+	CHECK(mouse_hook_wheel_delta(WM_MOUSEHWHEEL, ((DWORD)(unsigned short)-120) << 16) == -120);
+
+	// Not a wheel message: no delta, whatever the payload says.
+	CHECK(mouse_hook_wheel_delta(WM_LBUTTONDOWN, (DWORD)(120 << 16)) == 0);
+}
+
+// Verify the translation from a raw hook notification to a MouseEvent
+//
+// This is the whole body of the hook callback minus the plumbing, and it used to
+// be inline in a procedure that only runs while a real mouse is moving. Every
+// field below was previously unreachable from a test.
+static void test_hook_event_build(void)
+{
+	printf("hook event build\n");
+
+	MSLLHOOKSTRUCT data;
+	MouseEvent event;
+
+	ZeroMemory(&data, sizeof(data));
+	ZeroMemory(&event, sizeof(event));
+	data.pt.x = 100;
+	data.pt.y = 200;
+
+	// Movement never reaches the engine, and neither does a message that maps to
+	// no tracked button.
+	CHECK(!mouse_hook_build_event(WM_MOUSEMOVE, &data, 1000, 500000, &event));
+	CHECK(!mouse_hook_build_event(WM_LBUTTONDBLCLK, &data, 1000, 500000, &event));
+
+	// A press: button, direction, both stamps, and the coordinates.
+	CHECK(mouse_hook_build_event(WM_LBUTTONDOWN, &data, 7777, 500000, &event));
+	CHECK(event.button == MOUSE_BUTTON_LEFT);
+	CHECK(event.is_down);
+	CHECK(event.timestamp == 7777);
+	CHECK(event.timestamp_us == 500000);
+	CHECK(event.x == 100 && event.y == 200);
+	CHECK(!event.is_injected);
+
+	// Injected: flagged, and never given a stamp even when one is supplied.
+	// Smart Drag relies on exactly this branch to tell a replay from a hand.
+	data.flags = LLMHF_INJECTED;
+	CHECK(mouse_hook_build_event(WM_LBUTTONDOWN, &data, 7777, 500000, &event));
+	CHECK(event.is_injected);
+	CHECK(event.timestamp_us == 0);
+
+	// Wheel delta fills data; a non-wheel event leaves it at zero.
+	data.flags = 0;
+	data.mouseData = (DWORD)(120 << 16);
+	CHECK(mouse_hook_build_event(WM_MOUSEWHEEL, &data, 7777, 0, &event));
+	CHECK(event.data == 120);
+	CHECK(mouse_hook_build_event(WM_LBUTTONUP, &data, 7777, 0, &event));
+	CHECK(event.data == 0);
+}
+
+// Verify the two decisions behind a tray icon click
+//
+// WM_NOTIFYICON used to hold five chained ifs deciding this, in code that only
+// runs when a human clicks the icon. The double-click rule in particular has two
+// easy mistakes - the boundary, and a clock that went backwards - neither of
+// which could be exercised before.
+static void test_tray_notification(void)
+{
+	printf("tray notification\n");
+
+	CHECK(tray_notification_classify(WM_CONTEXTMENU) == TRAY_NOTIFY_MENU);
+	CHECK(tray_notification_classify(NIN_SELECT) == TRAY_NOTIFY_SELECT);
+	CHECK(tray_notification_classify(NIN_KEYSELECT) == TRAY_NOTIFY_SHOW);
+	CHECK(tray_notification_classify(NIN_BALLOONUSERCLICK) == TRAY_NOTIFY_SHOW);
+	CHECK(tray_notification_classify(NIN_POPUPOPEN) == TRAY_NOTIFY_REFRESH_TIP);
+
+	// A notification the program ignores must not fall into any other bucket.
+	CHECK(tray_notification_classify(NIN_BALLOONSHOW) == TRAY_NOTIFY_NONE);
+
+	// First click of a pair: nothing to compare against yet.
+	CHECK(!tray_select_is_double(0, 5000, 500));
+
+	// Inside the system double click time, including its exact boundary.
+	CHECK(tray_select_is_double(4800, 5000, 500));
+	CHECK(tray_select_is_double(4500, 5000, 500));
+
+	// One millisecond past the boundary.
+	CHECK(!tray_select_is_double(4499, 5000, 500));
+
+	// Clock went backwards: not a double click, rather than an infinite gap.
+	CHECK(!tray_select_is_double(6000, 5000, 500));
+}
+
+// Every declared menu command must have a declared owner
+//
+// menu_ids.h declares these ids by hand and command_classify decides which of the
+// four handlers owns each one, also by hand. An id that classifies to NONE is a
+// menu item that does nothing when clicked, and until now nothing in the suite
+// noticed - the two lists could drift apart silently.
+//
+// This does NOT prove a handler actually handles the id: the handlers live in
+// main.c, which this project does not compile. It proves every command has an
+// owner, which is the half that can be checked without a window.
+static void test_command_ids_have_a_home(void)
+{
+	printf("command ids have a home\n");
+
+	static const UINT ids[] = {
+		IDM_EXIT,
+		IDM_TOGGLE_ENABLE,
+		IDM_RESET_STATS,
+		IDM_TOGGLE_HYBRID,
+		IDM_TOGGLE_AUTOSTART,
+		IDM_TOGGLE_OPEN_ON_START,
+		IDM_TOGGLE_NOTIFY,
+		IDM_TOGGLE_LOG,
+		IDM_OPEN_CHECKUP,
+		IDM_OPEN_SETTINGS_WINDOW,
+		IDM_OPEN_LOG_FOLDER,
+		IDM_EXPORT_SUPPORT,
+		IDM_PRESET_DEFAULT,
+		IDM_PRESET_OFFICE,
+		IDM_PRESET_STRICT,
+		IDM_RESTORE_DEFAULTS,
+		IDM_TOGGLE_LEARNING,
+		IDM_ADOPT_LEARNING,
+		IDM_RESET_LEARNING,
+		IDM_PAUSE_CONTEXT,
+		IDM_EXCLUDE_CURRENT,
+		IDM_ONLY_CURRENT,
+		IDM_CONTEXT_MODE_ALL_WHITE,
+		IDM_CONTEXT_MODE_WHITELIST,
+		IDM_CONTEXT_MODE_BLACKLIST,
+		IDM_CONTEXT_ADD_WHITE,
+		IDM_CONTEXT_ADD_BLACK,
+		IDM_CONTEXT_MODE_ALL_BLACK,
+		IDM_PAUSE_RESUME,
+		IDM_PAUSE_5,
+		IDM_PAUSE_10,
+		IDM_PAUSE_30,
+		IDM_PAUSE_CUSTOM,
+		IDM_LANG_EN,
+		IDM_LANG_ZH,
+		IDM_ABOUT,
+	};
+
+	const size_t count = ARRAYSIZE(ids);
+
+	for (size_t i = 0; i < count; i++)
+		CHECK(command_classify(ids[i]) != COMMAND_GROUP_NONE);
+
+	// A duplicate silently makes one menu item fire another item's handler. Sorted
+	// first so this costs count-1 comparisons instead of a quadratic sweep.
+	UINT sorted[ARRAYSIZE(ids)];
+	memcpy(sorted, ids, sizeof(sorted));
+
+	for (size_t i = 1; i < count; i++)
+	{
+		UINT key = sorted[i];
+		size_t j = i;
+
+		while (j > 0 && sorted[j - 1] > key)
+		{
+			sorted[j] = sorted[j - 1];
+			j--;
+		}
+
+		sorted[j] = key;
+	}
+
+	for (size_t i = 1; i < count; i++)
+		CHECK(sorted[i - 1] != sorted[i]);
 }
 
 // Verify that both language tables are complete and consistent
@@ -833,7 +1097,7 @@ static void test_debounce_decision(void)
 		CHECK(!debounce_process_event_ex(&bounce, &b[0], &decision));
 		CHECK(!debounce_process_event_ex(&bounce, &b[1], &decision));
 		CHECK(bounce.buttons[MOUSE_BUTTON_LEFT].hasDwell);
-		CHECK(bounce.buttons[MOUSE_BUTTON_LEFT].lastDwellMs == 3);
+		CHECK(bounce.buttons[MOUSE_BUTTON_LEFT].lastDwellUs == 3000);
 
 		CHECK(debounce_process_event_ex(&bounce, &b[2], &decision));
 		CHECK(decision.blocked);
@@ -945,33 +1209,27 @@ static void test_debounce_decision(void)
 		// A 10 ms press: short enough to be chatter, so the next fast press is
 		// the one the threshold has to judge.
 		p[0].timestamp = 4000;
+		p[0].timestamp_us = 4000000;
 		p[0].is_down = true;
 		p[1].timestamp = 4010;
+		p[1].timestamp_us = 4010000;
 		p[1].is_down = false;
-		p[1].gap_us = 10000;
 
 		// 40 ms on the coarse clock, 60 ms in reality: outside the threshold
 		p[2].timestamp = 4050;
+		p[2].timestamp_us = 4070000;
 		p[2].is_down = true;
-		p[2].gap_us = 60000;
 
 		CHECK(!debounce_process_event_ex(&precise, &p[0], &decision));
 		CHECK(!debounce_process_event_ex(&precise, &p[1], &decision));
 
-		// Which clock the verdict uses is a compile-time choice, and both paths
-		// are asserted here so neither can rot: the coarse clock says 40 ms
-		// (inside 50, so block), the measured interval says 60 ms (outside, so
-		// deliver).
-#if DEBOUNCE_USE_MICROSECOND_INTERVALS
+		// 60 ms is outside a 50 ms threshold, and the coarse clock's 40 ms must not
+		// phrase the verdict any more: the two readings of the same interval used to
+		// disagree, which is the whole reason this pair exists.
 		CHECK(!debounce_process_event_ex(&precise, &p[2], &decision));
 		CHECK(!decision.blocked);
 		CHECK(decision.elapsed_us == 60000);
-#else
-		CHECK(debounce_process_event_ex(&precise, &p[2], &decision));
-		CHECK(decision.blocked);
-		CHECK(decision.elapsed_us == 40000);
-#endif
-		CHECK(decision.elapsed_ms == 40);
+		CHECK(decision.elapsed_ms == 60);
 
 		debounce_cleanup(&precise);
 	}
@@ -994,29 +1252,24 @@ static void test_debounce_decision(void)
 		}
 
 		p[0].timestamp = 5000;
+		p[0].timestamp_us = 5000000;
 		p[0].is_down = true;
 		p[1].timestamp = 5010;
+		p[1].timestamp_us = 5010000;
 		p[1].is_down = false;
-		p[1].gap_us = 10000;
 		p[2].timestamp = 5070;
+		p[2].timestamp_us = 5050000;
 		p[2].is_down = true;
-		p[2].gap_us = 40000;
 
 		CHECK(!debounce_process_event_ex(&precise, &p[0], &decision));
 		CHECK(!debounce_process_event_ex(&precise, &p[1], &decision));
 
-		// The mirror image: coarse says 60 ms (outside, deliver), measured says
-		// 40 ms (inside, block)
-#if DEBOUNCE_USE_MICROSECOND_INTERVALS
+		// The mirror image: the coarse clock says 60 ms (outside, deliver), the
+		// measured interval says 40 ms (inside, block) - and the measured one wins.
 		CHECK(debounce_process_event_ex(&precise, &p[2], &decision));
 		CHECK(decision.blocked);
 		CHECK(decision.elapsed_us == 40000);
-#else
-		CHECK(!debounce_process_event_ex(&precise, &p[2], &decision));
-		CHECK(!decision.blocked);
-		CHECK(decision.elapsed_us == 60000);
-#endif
-		CHECK(decision.elapsed_ms == 60);
+		CHECK(decision.elapsed_ms == 40);
 
 		debounce_cleanup(&precise);
 	}
@@ -1263,6 +1516,203 @@ static void test_debounce_decision(void)
 	debounce_process_event_ex(&manager, &events[0], NULL);
 
 	debounce_cleanup(&manager);
+}
+
+// The decision has to be a function of the event sequence and nothing else.
+//
+// Two engines fed the same events must answer identically. What this catches is
+// state that lives outside the engine: a module-level timestamp table, a static
+// counter, a field left over from a previous run. The hook used to keep its own
+// per-button microsecond stamps - exactly that shape - and moving the stamps into
+// the engine is the change this test exists to guard.
+//
+// The second assertion is what keeps it honest: a sequence that answered "pass" to
+// everything would agree with itself for no reason at all.
+static void test_decision_reproducible(void)
+{
+	printf("debounce decision is reproducible\n");
+
+	// One worn switch: three clean clicks, then a 10 ms chatter press whose
+	// follow-up must be swallowed together with its release, then a wheel that
+	// reverses inside its threshold.
+	typedef struct
+	{
+		uint64_t tick;
+		uint64_t gap_us;
+		MouseButton button;
+		bool down;
+		int32_t wheel;
+	} Step;
+
+	static const Step SCRIPT[] = {
+		{1000, 0, MOUSE_BUTTON_LEFT, true, 0},
+		{1045, 45000, MOUSE_BUTTON_LEFT, false, 0},
+		{1100, 55000, MOUSE_BUTTON_LEFT, true, 0},
+		{1145, 45000, MOUSE_BUTTON_LEFT, false, 0},
+		{1200, 55000, MOUSE_BUTTON_LEFT, true, 0},
+		{1210, 10000, MOUSE_BUTTON_LEFT, false, 0},
+		{1220, 10000, MOUSE_BUTTON_LEFT, true, 0},
+		{1230, 10000, MOUSE_BUTTON_LEFT, false, 0},
+		{1300, 70000, MOUSE_BUTTON_LEFT, true, 0},
+		{1345, 45000, MOUSE_BUTTON_LEFT, false, 0},
+		{1400, 55000, MOUSE_BUTTON_WHEEL, false, 120},
+		{1410, 10000, MOUSE_BUTTON_WHEEL, false, -120},
+		{1500, 90000, MOUSE_BUTTON_WHEEL, false, 120},
+	};
+
+	enum
+	{
+		STEPS = (int)(sizeof(SCRIPT) / sizeof(SCRIPT[0]))
+	};
+
+	DebounceManager a;
+	DebounceManager b;
+	CHECK(debounce_init(&a));
+	CHECK(debounce_init(&b));
+
+	debounce_set_hybrid_heuristic(&a, false);
+	debounce_set_hybrid_heuristic(&b, false);
+
+	debounce_set_monitored(&a, MOUSE_BUTTON_LEFT, true);
+	debounce_set_monitored(&a, MOUSE_BUTTON_WHEEL, true);
+	debounce_set_monitored(&b, MOUSE_BUTTON_LEFT, true);
+	debounce_set_monitored(&b, MOUSE_BUTTON_WHEEL, true);
+
+	debounce_set_threshold(&a, MOUSE_BUTTON_LEFT, 50, 1, 200);
+	debounce_set_threshold(&a, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+	debounce_set_threshold(&b, MOUSE_BUTTON_LEFT, 50, 1, 200);
+	debounce_set_threshold(&b, MOUSE_BUTTON_WHEEL, 30, 1, 200);
+
+	int mismatches = 0;
+	int blocks = 0;
+	uint64_t stamp_us = SCRIPT[0].tick * 1000u;
+
+	for (int i = 0; i < STEPS; i++)
+	{
+		// Absolute stamps built from the declared intervals, so the microsecond
+		// reading and the tick reading describe the same sequence.
+		if (i > 0)
+			stamp_us += SCRIPT[i].gap_us;
+
+		MouseEvent event;
+		memset(&event, 0, sizeof(event));
+		event.button = SCRIPT[i].button;
+		event.timestamp = SCRIPT[i].tick;
+		event.timestamp_us = stamp_us;
+		event.is_down = SCRIPT[i].down;
+		event.data = SCRIPT[i].wheel;
+		event.x = 10;
+		event.y = 10;
+
+		DebounceDecision first;
+		DebounceDecision second;
+
+		const bool blocked_first = debounce_process_event_ex(&a, &event, &first);
+		const bool blocked_second = debounce_process_event_ex(&b, &event, &second);
+
+		if (blocked_first != blocked_second || memcmp(&first, &second, sizeof(first)) != 0)
+			mismatches++;
+
+		if (blocked_first)
+			blocks++;
+	}
+
+	CHECK(mismatches == 0);
+	CHECK(blocks > 0);
+
+	debounce_cleanup(&a);
+	debounce_cleanup(&b);
+}
+
+// The verdict must not depend on where the interval falls on the system clock grid.
+//
+// GetTickCount64 advances in steps of about 15.6 ms, so a real interval reads one
+// step short or one step long depending on the phase of the first event. Every row
+// below is a real interval and the answer the product promises; the two phases are
+// the two readings that same interval can produce. Both must give that answer.
+//
+// While the decision still measures with the tick clock, the rows inside a step of
+// their threshold disagree between phases - that is the failure this test was
+// written to produce before the fix, not an accident.
+static void test_phase_invariance(void)
+{
+	printf("threshold decision ignores the clock phase\n");
+
+	typedef struct
+	{
+		uint32_t gap_us;	  // the real interval
+		uint32_t threshold_ms;
+		bool wheel;
+		bool blocked;		  // what the product promises for gap_us
+		uint64_t tick0;		  // the stamp of the previous event
+		uint64_t tick_a;	  // that interval, read on one phase
+		uint64_t tick_b;	  // the same interval, read on the other phase
+	} Case;
+
+	static const Case CASES[] = {
+		// 40 ms against 40: on the threshold, so held back
+		{40000, 40, false, true, 1000, 1031, 1046},
+		// 47 ms against 50: inside
+		{47000, 50, false, true, 2000, 2046, 2062},
+		// 62 ms against 60: outside
+		{62000, 60, false, false, 3000, 3046, 3062},
+		// a wheel reversing 25 ms later, against 30
+		{25000, 30, true, true, 4000, 4015, 4031},
+		// a wheel reversing 20 ms later, against 20: on the threshold
+		{20000, 20, true, true, 5000, 5015, 5031},
+		// 47 ms against 40: outside
+		{47000, 40, false, false, 6000, 6046, 6062},
+	};
+
+	enum
+	{
+		CASES_COUNT = (int)(sizeof(CASES) / sizeof(CASES[0]))
+	};
+
+	for (int c = 0; c < CASES_COUNT; c++)
+	{
+		for (int phase = 0; phase < 2; phase++)
+		{
+			const MouseButton button = CASES[c].wheel ? MOUSE_BUTTON_WHEEL : MOUSE_BUTTON_LEFT;
+			const uint64_t tick1 = (phase == 0) ? CASES[c].tick_a : CASES[c].tick_b;
+
+			DebounceManager manager;
+			CHECK(debounce_init(&manager));
+			debounce_set_monitored(&manager, button, true);
+			debounce_set_threshold(&manager, button, CASES[c].threshold_ms, 1, 200);
+			debounce_set_hybrid_heuristic(&manager, false);
+
+			DebounceDecision decision;
+
+			// The previous event of this button. A release leaves no dwell behind,
+			// so the press that follows is judged on its interval alone.
+			MouseEvent previous;
+			memset(&previous, 0, sizeof(previous));
+			previous.button = button;
+			previous.timestamp = CASES[c].tick0;
+			previous.timestamp_us = CASES[c].tick0 * 1000u;
+			previous.is_down = false;
+			previous.data = CASES[c].wheel ? 120 : 0;
+			previous.x = 10;
+			previous.y = 10;
+			debounce_process_event_ex(&manager, &previous, &decision);
+
+			// The same real interval later, stamped as one of the two readings.
+			MouseEvent judged;
+			memset(&judged, 0, sizeof(judged));
+			judged.button = button;
+			judged.timestamp = tick1;
+			judged.timestamp_us = CASES[c].tick0 * 1000u + CASES[c].gap_us;
+			judged.is_down = !CASES[c].wheel;
+			judged.data = CASES[c].wheel ? -120 : 0;
+			judged.x = 10;
+			judged.y = 10;
+
+			CHECK(debounce_process_event_ex(&manager, &judged, &decision) == CASES[c].blocked);
+
+			debounce_cleanup(&manager);
+		}
+	}
 }
 
 // The log pane is fed by a ring the hook writes and the window reads
@@ -1666,6 +2116,109 @@ static void test_event_history_revision(void)
 	event_history_cleanup(&history);
 }
 
+// The hook thread must never wait for the history ring's lock: LowLevelHooksTimeout
+// (300 ms by default) turns a blocked callback into a silently removed hook.
+// The test holds the lock on this thread, pushes from another, and requires the
+// push to come back on its own - with the entry counted as dropped, not stored.
+typedef struct
+{
+	EventHistory *history;
+} HistoryPushContext;
+
+static DWORD WINAPI history_push_worker(LPVOID param)
+{
+	HistoryPushContext *context = (HistoryPushContext *)param;
+	TraceEntry entry;
+
+	memset(&entry, 0, sizeof(entry));
+	event_history_push(context->history, &entry);
+	return 0;
+}
+
+static void test_event_history_push_never_blocks(void)
+{
+	printf("event history push never blocks\n");
+
+	static EventHistory history;
+	CHECK(event_history_init(&history) == true);
+
+	EnterCriticalSection(&history.cs);
+
+	HistoryPushContext context = {&history};
+	HANDLE thread = CreateThread(NULL, 0, history_push_worker, &context, 0, NULL);
+	CHECK(thread != NULL);
+
+	const DWORD wait = thread ? WaitForSingleObject(thread, 100) : WAIT_FAILED;
+
+	LeaveCriticalSection(&history.cs);
+
+	if (thread)
+	{
+		WaitForSingleObject(thread, INFINITE);
+		CloseHandle(thread);
+	}
+
+	// WaitForSingleObject times out only if the push really blocked on Enter.
+	CHECK(wait == WAIT_OBJECT_0);
+	CHECK(history.busy_dropped == 1);
+	CHECK(history.count == 0);
+
+	event_history_cleanup(&history);
+}
+
+// Clicks are presses, not events: the check-up window's denominator must count
+// one per physical press, must include presses the engine refuses and injected
+// ones, and must not move on a release or a wheel.
+static void test_press_counter(void)
+{
+	printf("press counter\n");
+
+	DebounceManager manager;
+	CHECK(debounce_init(&manager) == true);
+	debounce_set_monitored(&manager, MOUSE_BUTTON_LEFT, true);
+	debounce_set_hybrid_heuristic(&manager, false);
+
+	CHECK(debounce_get_total_presses(&manager) == 0);
+
+	MouseEvent event = {0};
+	event.button = MOUSE_BUTTON_LEFT;
+	event.x = 10;
+	event.y = 10;
+
+	event.timestamp = 1000;
+	event.is_down = true;
+	debounce_process_event(&manager, &event);
+	CHECK(debounce_get_total_presses(&manager) == 1);
+
+	event.timestamp = 1010;
+	event.is_down = false;
+	debounce_process_event(&manager, &event);
+	CHECK(debounce_get_total_presses(&manager) == 1);
+
+	event.button = MOUSE_BUTTON_WHEEL;
+	event.timestamp = 1020;
+	event.is_down = false;
+	debounce_process_event(&manager, &event);
+	CHECK(debounce_get_total_presses(&manager) == 1);
+
+	event.button = MOUSE_BUTTON_LEFT;
+	event.timestamp = 1030;
+	event.is_down = true;
+	event.is_injected = true;
+	debounce_process_event(&manager, &event);
+	CHECK(debounce_get_total_presses(&manager) == 2);
+
+	// 1 ms after the press before it: the engine refuses it, but the user still
+	// pressed the button
+	event.timestamp = 1031;
+	event.is_down = true;
+	event.is_injected = false;
+	debounce_process_event(&manager, &event);
+	CHECK(debounce_get_total_presses(&manager) == 3);
+
+	debounce_cleanup(&manager);
+}
+
 static void test_support_report(void)
 {
 	printf("support report\n");
@@ -1683,6 +2236,13 @@ static void test_support_report(void)
 	report.exception_code = 0xC0000005;
 	report.exception_address = 0;
 
+	// The hook's life: how long ago it was last reinstalled, and how many
+	// diagnostic entries it had to drop because a ring lock was held
+	report.hook_recoveries = 2;
+	report.hook_last_recovery_age_ms = 12345;
+	report.hook_busy_drops = 7;
+	report.anim_restarts = 1;
+
 	// No events: the section has to say so instead of printing a bare header
 	// Static because the report is 24 KB and this is a test, not the crash path
 	static char text[SUPPORT_TEXT_MAX];
@@ -1691,6 +2251,9 @@ static void test_support_report(void)
 	CHECK(strstr(text, "0xC0000005") != NULL);
 	CHECK(strstr(text, "exception") != NULL);
 	CHECK(strstr(text, "none recorded") != NULL);
+	CHECK(strstr(text, "hook_last_recovery_ms : 12345") != NULL);
+	CHECK(strstr(text, "hook_drops  : 7") != NULL);
+	CHECK(strstr(text, "anim_restarts : 1") != NULL);
 
 	// A wide string handed to a narrow "%s" is read as ANSI and stops at the
 	// first embedded NUL, which silently truncates a timestamp to one character.
@@ -1781,6 +2344,69 @@ static void test_support_report(void)
 	CHECK(support_bundle_build_text(&report, text, sizeof(text)) == true);
 	CHECK(strstr(text, "foreground   : -") != NULL);
 }
+
+// The text report has a fixed budget and a fixed event cap. The cap went from
+// 96 rows to 256 while the budget stayed at 24 KB, which only held while the
+// rows were short: a ring full of blocked rows ran past the end and silently
+// pushed out everything written after the table - settings, health, resources.
+// The user who reports "it blocks too much" is exactly the user whose ring is
+// full, so the report that mattered most was the one that said nothing about how
+// the program was configured.
+static void test_support_report_budget(void)
+{
+	printf("support report budget\n");
+
+	static SupportReport report;
+	static char text[SUPPORT_TEXT_MAX];
+	memset(&report, 0, sizeof(report));
+	support_bundle_prepare(&report, false);
+
+	// Every row carrying wide values on purpose. A budget that only holds short
+	// rows passes this test on the day it is written and fails in the field, where
+	// the program name is not "a.exe" and the coordinates are not 1,1.
+	report.event_count = SUPPORT_EVENT_MAX;
+	for (uint32_t i = 0; i < report.event_count; i++)
+	{
+		TraceEntry *entry = &report.events[i];
+		entry->button = MOUSE_BUTTON_LEFT;
+		entry->timestamp = report.now_tick - i;
+		entry->x = 3839;
+		entry->y = 2159;
+		entry->is_down = (i % 2) == 0;
+		entry->decision.reason = DEBOUNCE_REASON_BLOCK_THRESHOLD;
+		entry->decision.blocked = true;
+		entry->decision.deferred = true;
+		entry->decision.near_miss = true;
+		entry->decision.elapsed_ms = 9;
+		entry->decision.threshold_ms = 600;
+		wcscpy_s(entry->process, ARRAYSIZE(entry->process), L"MicrosoftEdgeCP.exe");
+	}
+
+	CHECK(support_bundle_build_text(&report, text, sizeof(text)) == true);
+
+	// The whole ring fits in the budget, and nothing was dropped, so nothing may
+	// claim otherwise. Silence there would read as "no rows were omitted".
+	CHECK(strlen(text) < SUPPORT_TEXT_MAX);
+	CHECK(strstr(text, "truncated:") == NULL);
+
+	// A buffer too small for the ring keeps the newest rows and says how many it
+	// lost, instead of ending in a half written row that reads as corruption.
+	// Not named "small": rpcndr.h defines that as a macro for char.
+	//
+	// The section checks live here rather than above on purpose: with a 40 KB
+	// budget the whole ring fits, so settings/health/resources appear no matter
+	// which end of the report the table is written at - an assertion that passes
+	// either way proves nothing. A buffer too small to hold the ring is the only
+	// place where the order decides whether they survive, which is exactly the
+	// regression this test exists for.
+	char narrow[4096];
+	CHECK(support_bundle_build_text(&report, narrow, sizeof(narrow)) == true);
+	CHECK(strstr(narrow, "\nsettings\n") != NULL);
+	CHECK(strstr(narrow, "\nhealth\n") != NULL);
+	CHECK(strstr(narrow, "\nresources\n") != NULL);
+	CHECK(strstr(narrow, "truncated:") != NULL);
+}
+
 
 // The log panes and their rendering used to live inside the check-up window and
 // therefore had no test coverage at all: the test project does not compile a
@@ -2748,6 +3374,14 @@ static void test_context_filter(void)
 	context_filter_reset(NULL);
 	CHECK(!context_filter_should_suppress(NULL, 0));
 	CHECK(!context_filter_is_paused(NULL, 0));
+
+	// The report path reads the mode without the lock: main.c asks for it from
+	// inside the crash handler, where context_filter_add_path may be holding the
+	// lock across GetLongPathNameW. It still has to answer with the mode in force,
+	// and it still has to clamp a value nobody wrote.
+	context_filter_set_mode(&revised, CONTEXT_MODE_WHITELIST);
+	CHECK(context_filter_mode_for_report(&revised) == CONTEXT_MODE_WHITELIST);
+	CHECK(context_filter_mode_for_report(NULL) == CONTEXT_MODE_ALL);
 	CHECK(context_filter_add_path(NULL, CONTEXT_MODE_BLACKLIST, L"C:\\x.exe") == CONTEXT_ADD_INVALID);
 	CHECK(!context_filter_remove_path(NULL, CONTEXT_MODE_BLACKLIST, L"C:\\x.exe"));
 
@@ -3462,6 +4096,18 @@ static void test_open_window_policy(void)
 
 	// The menu command that flips it is routed like every other menu entry
 	CHECK(command_classify(IDM_TOGGLE_OPEN_ON_START) == COMMAND_GROUP_MENU);
+
+	// Quitting asks first unless the user turned the question off. A zeroed
+	// Preferences is "off" here, which is why the application sets the field
+	// explicitly at start-up: the default is not the zero value.
+	CHECK(!preferences_confirm_exit(NULL));
+	CHECK(!preferences_confirm_exit(&prefs));
+
+	prefs.confirm_on_exit = true;
+	CHECK(preferences_confirm_exit(&prefs));
+
+	// Routed like the other settings-window-only toggles
+	CHECK(command_classify(IDM_TOGGLE_CONFIRM_EXIT) == COMMAND_GROUP_MENU);
 }
 
 // Persistence of the learning histograms: what "it learned yesterday" means.
@@ -3708,6 +4354,18 @@ static void test_settings_mirror(void)
 	a.snapshot.drag_distance_px = 8;
 	CHECK(!settings_mirror_same_settings(&a, &b));
 	a.snapshot.drag_distance_px = 0;
+
+	// The two window-behaviour preferences were added without a line here, which is
+	// how a field can end up compared nowhere: the page would then never see a
+	// change made from the tray and would keep showing (and re-committing) its own
+	// stale value.
+	a.prefs.auto_rebuild_windows = true;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.prefs.auto_rebuild_windows = false;
+
+	a.prefs.confirm_on_exit = true;
+	CHECK(!settings_mirror_same_settings(&a, &b));
+	a.prefs.confirm_on_exit = false;
 
 	// Per button settings, first and last button: a comparison that only looked
 	// at the first one would pass every case above and still lose edits.
@@ -3972,56 +4630,6 @@ static void test_session_blocked_rows(void)
 	CHECK(stats.blocks == 4); // the summary still counts; there is just nowhere to show rows
 	CHECK(log_session_blocked_rows(entries, 8, 5900, rows, ARRAYSIZE(rows), NULL) == 4);
 }
-
-// The learning page's chart arithmetic.
-//
-// Three things can be silently wrong in a chart: the scale it is drawn against, the
-// height a value gets, and where a bucket lands on the axis. All three are pure
-// functions, so they are asserted here instead of being eyeballed in a screenshot.
-static void test_chart_math(void)
-{
-	printf("chart math\n");
-
-	// "Nice" ceilings: 1, 2 or 5 times a power of ten
-	CHECK(chart_nice_ceiling(0) == 1);
-	CHECK(chart_nice_ceiling(1) == 1);
-	CHECK(chart_nice_ceiling(2) == 2);
-	CHECK(chart_nice_ceiling(3) == 5);
-	CHECK(chart_nice_ceiling(5) == 5);
-	CHECK(chart_nice_ceiling(6) == 10);
-	CHECK(chart_nice_ceiling(12) == 20);
-	CHECK(chart_nice_ceiling(37) == 50);
-	CHECK(chart_nice_ceiling(60) == 100);
-	CHECK(chart_nice_ceiling(214) == 500);
-
-	// ... and never below the value they have to cover, which is the one property a
-	// scale must have or the tallest bar would be clipped
-	static const uint32_t values[] = {1, 3, 9, 10, 11, 19, 21, 49, 51, 99, 101, 199, 201,
-									  499, 501, 999, 1001, 4321};
-	for (int i = 0; i < (int)(sizeof(values) / sizeof(values[0])); i++)
-		CHECK(chart_nice_ceiling(values[i]) >= values[i]);
-
-	// Zero samples draw nothing: a floored one-pixel bar would be data that is not there
-	CHECK(chart_bar_height(0, 60, 36) == 0);
-	CHECK(chart_bar_height(1, 60, 36) == 1);
-	CHECK(chart_bar_height(30, 60, 36) == 18);
-	CHECK(chart_bar_height(60, 60, 36) == 36);
-	CHECK(chart_bar_height(200, 60, 36) == 36); // clamped, never taller than the row
-	CHECK(chart_bar_height(5, 0, 36) == 0);		// no scale
-	CHECK(chart_bar_height(5, 60, 0) == 0);		// no height
-
-	// The axis: 1 ms on the left edge, 200 ms inside the width, everything else clamped
-	CHECK(chart_x_for_ms(1, 1, 200, 336) == 0);
-	CHECK(chart_x_for_ms(200, 1, 200, 336) < 336);
-	// Out-of-range values land exactly where the axis ends, compared against the
-	// endpoint rather than a literal: the arithmetic is not the point, the clamp is.
-	CHECK(chart_x_for_ms(0, 1, 200, 336) == chart_x_for_ms(1, 1, 200, 336));
-	CHECK(chart_x_for_ms(999, 1, 200, 336) == chart_x_for_ms(200, 1, 200, 336));
-	CHECK(chart_x_for_ms(100, 1, 200, 336) == (int)((100u - 1u) * 336u / 200u));
-	CHECK(chart_x_for_ms(100, 1, 200, 0) == 0);
-	CHECK(chart_x_for_ms(100, 10, 10, 100) == 0);
-}
-
 // The two texts on the program-list pages that depend on "the current program".
 //
 // This is the answer to a question a user asks immediately: which program is that
@@ -4147,6 +4755,12 @@ int main(void)
 {
 	test_menu_id_codec();
 	test_menu_id_uniqueness();
+	test_wm_app_message_uniqueness();
+	test_hook_button_decode();
+	test_hook_arithmetic();
+	test_hook_event_build();
+	test_tray_notification();
+	test_command_ids_have_a_home();
 	test_language_tables();
 	test_tooltip_text();
 	test_balloon_text_fits();
@@ -4180,13 +4794,18 @@ int main(void)
 
 	// 1.3.0 check-up window
 	test_debounce_decision();
+	test_decision_reproducible();
+	test_phase_invariance();
+	test_press_counter();
 	test_event_trace();
 	test_ripple_view();
 	test_snapshot_fill();
 	test_event_history();
 	test_event_history_revision();
+	test_event_history_push_never_blocks();
 	test_zip_writer();
 	test_support_report();
+	test_support_report_budget();
 	test_window_layout();
 	test_checkup_formats();
 
@@ -4198,9 +4817,6 @@ int main(void)
 
 	// 2.6.1 settings window: "current program" on the two list pages
 	test_context_list_texts();
-
-	// 2.6.2 settings window: the learning page's chart arithmetic
-	test_chart_math();
 
 	// 2.6.x: the check-up window's blocked group (session reconstruction)
 	test_session_blocked_rows();

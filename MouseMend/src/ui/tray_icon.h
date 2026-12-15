@@ -30,6 +30,10 @@ void tray_icon_remove(TrayIconManager *manager);
 // Restore icon after an Explorer restart (reloads the icon if needed)
 bool tray_icon_restore(TrayIconManager *manager);
 
+// Re-assert NOTIFYICON_VERSION_4 on a registered icon, retrying while the shell
+// is still rebuilding the notification area (a scaling change is that window)
+bool tray_icon_reassert_version(TrayIconManager *manager);
+
 // Update tooltip text
 bool tray_icon_set_tooltip(TrayIconManager *manager, const wchar_t *tooltip);
 

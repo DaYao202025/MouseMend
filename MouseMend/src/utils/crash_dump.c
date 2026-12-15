@@ -132,6 +132,11 @@ static bool write_dump_to(const wchar_t *directory, const EXCEPTION_POINTERS *in
 	{
 		return write_dump_to_unguarded(directory, info, path, path_count);
 	}
+	// C6320: the catch-all IS the point. dbghelp faulting inside itself is the
+	// failure issue #4 recorded; a narrower filter would let that fault through
+	// and turn a diagnostic into the crash. The analyser cannot tell deliberate
+	// containment from masking, so the suppression is local and carries this note.
+#pragma warning(suppress : 6320)
 	__except (EXCEPTION_EXECUTE_HANDLER)
 	{
 		// A half written file looks like a usable dump in a folder listing, and
