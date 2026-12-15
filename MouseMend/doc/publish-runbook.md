@@ -313,6 +313,8 @@ $rel  = GET /repos/<owner>/<repo>/releases/tags/vX.Y.Z
 | 附件上传 401 | 用了 `api.github.com` 而不是 `uploads.github.com` | 换域名，`Content-Type: application/octet-stream` |
 | 单测版本一致性断言挂 | `version.h` 里宽窄两个字符串只改了一个 | 三处一起改 |
 | x86 单测找不到文件 | 产物在 `tests\bin\Win32\Release\` | 路径写 Win32 |
+| 脚本报 `N file(s) differ from the index`，`git add` 修不掉 | 索引里存的是 CRLF，而 `.gitattributes` 的 `* text=auto` 要求 LF；`hash-object --path` 永远算出 LF 版 | `git add --renormalize -- <这些路径>`，提交后变更行数应是 N 增 N 删（纯行尾）；2026-12-15 首次遇到，15 个文件 |
+| 另一台机器 `git pull` 报 `refusing to merge unrelated histories` | 发布脚本在服务端拼提交：远端 main 的 parent 是上一次发布时建的 sha，与本地那条提交链毫无关系 | `git bundle create` 先备份，再 `git fetch upstream && git reset --hard upstream/main`（内容等价，只是换链）；**不要 merge** |
 
 ---
 
