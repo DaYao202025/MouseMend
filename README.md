@@ -177,7 +177,7 @@ MouseMend\tests\bin\x64\Release\MouseMendTests.exe
 MouseMend\tests\bin\Win32\Release\MouseMendTests.exe
 ```
 
-4459 checks, no window and no message loop required. Three PowerShell smoke suites
+4843 checks, no window and no message loop required. Three PowerShell smoke suites
 live in `MouseMend\tests\smoke`.
 
 ## Licence / 许可证
