@@ -24,7 +24,12 @@ jobs:
       # kind this project has shipped before.
       fail-fast: false
       matrix:
-        platform: [x64, Win32]
+        # The solution's 32-bit configuration is named `x86`; only the projects
+        # inside it map that to `Win32`. Passing `Win32` at the solution level is
+        # a "configuration not found" error - which is exactly how this workflow
+        # failed its first real run on 2026-12-15 (x64 passed, Win32 died on the
+        # build step before it compiled anything).
+        platform: [x64, x86]
 
     steps:
       - uses: actions/checkout@v4
@@ -55,7 +60,10 @@ jobs:
       - name: Unit tests
         shell: pwsh
         run: |
-          $exe = "MouseMend/tests/bin/${{ matrix.platform }}/Release/MouseMendTests.exe"
+          # x64 lands in tests/bin/x64, the 32-bit configuration lands in
+          # tests/bin/Win32 (the project's own platform name), not .../x86.
+          $dir = if ('${{ matrix.platform }}' -eq 'x86') { 'Win32' } else { 'x64' }
+          $exe = "MouseMend/tests/bin/$dir/Release/MouseMendTests.exe"
           if (-not (Test-Path $exe)) {
             Write-Error "test executable missing: $exe (the build produced nothing)"
             exit 1
